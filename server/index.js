@@ -17,7 +17,7 @@ import * as resolution from './resolution.js';
 import * as shootout from './shootout.js';
 import { renderReport, PAGES } from './yellowfruit.js';
 import { computeBuzzpoints, renderBuzzpointsCsv, renderBuzzpointsHtml } from './buzzpoints.js';
-import { tournamentBuzzpointsExport, roundNumbers, gameFileName, buzzpointsGame } from './buzzpointsZip.js';
+import { tournamentBuzzpointsExport, roundNumbers, gameFileName, buzzpointsGame, gamePacketName } from './buzzpointsZip.js';
 import { massingerRecord } from './massingerRecord.js';
 import { sendEmail, emailEnabled, feedbackBody, FEEDBACK_TO } from './email.js';
 import { startWatchdog } from './watchdog.js';
@@ -1126,7 +1126,7 @@ app.post('/api/tournaments/:code/packets', ah(async (req, res) => {
   const exists = (await artifacts.packetOwner(bucket, req.body?.round)).exists;
   const visible = typeof req.body?.visible === 'boolean' ? req.body.visible : exists ? undefined : packetsAlwaysOpen(t);
   const tiebreaker = typeof req.body?.tiebreaker === 'boolean' ? req.body.tiebreaker : exists ? undefined : false;
-  const saved = await artifacts.savePacket(bucket, req.body?.round, packet, { visible, tiebreaker, uploadedBy: null });
+  const saved = await artifacts.savePacket(bucket, req.body?.round, packet, { visible, tiebreaker, uploadedBy: null, source: req.body?.source });
   if (exists) notifyPacketsChanged(t);
   res.json({ ...saved, replaced: exists });
 }));
@@ -1153,7 +1153,7 @@ app.put('/api/tournaments/:code/packets/:round', ah(async (req, res) => {
   if (!(await artifacts.packetOwner(bucket, req.params.round)).exists) return res.status(404).json({ error: 'not_found' });
   const packet = typeof req.body?.packet === 'string' ? req.body.packet : JSON.stringify(req.body?.packet);
   let saved;
-  try { saved = await artifacts.savePacket(bucket, req.params.round, packet, { uploadedBy: null }); }
+  try { saved = await artifacts.savePacket(bucket, req.params.round, packet, { uploadedBy: null, source: req.body?.source }); }
   catch (e) { return res.status(400).json({ error: e.message === 'bad_packet' ? 'That file has no tossups.' : 'That file isn\'t a packet (JSON).' }); }
   notifyPacketsChanged(t);
   res.json(saved);
@@ -1315,19 +1315,21 @@ async function packetsByRoundFor(bucket) {
 
 // One game's QBJ as stock MODAQ would have saved it, for buzzpoints and
 // anything else built on MODAQ's files: Round_<N>_<team>_<team>.qbj, with
-// `packets` naming the packet file the round was uploaded from. A game from
+// `packets` naming the packet file it was read from (see gamePacketName). A game from
 // a round that isn't one of the tournament's packets (a YellowFruit import)
 // keeps its stored name.
 async function exportDownload(bucket, filename, text) {
   let qbj;
   try { qbj = JSON.parse(text); } catch { return { name: filename, text }; }
   const round = String(qbj?._round ?? '');
-  const number = (await tournamentRoundNumbers(bucket)).get(round);
+  const list = await artifacts.listPackets(bucket);
+  const number = roundNumbers(list).get(round);
   if (!number || !Array.isArray(qbj.match_teams)) return { name: filename, text };
+  const source = list.find((p) => String(p.round) === round)?.source;
   ({ matches: [{ qbj }] } = await inPacketNumbers([{ qbj }], await packetsByRoundFor(bucket)));
   return {
     name: `${gameFileName(qbj, number)}.qbj`,
-    text: JSON.stringify(buzzpointsGame(qbj, round), null, 2)
+    text: JSON.stringify(buzzpointsGame(qbj, gamePacketName(qbj, round, source)), null, 2)
   };
 }
 
@@ -2131,7 +2133,11 @@ app.get('/api/rooms/:code/packets', ah(async (req, res) => {
   const list = await artifacts.listPackets(store.bucketForRoom(room));
   const open = packetsAlwaysOpen(room.tournamentCode ? store.getTournament(room.tournamentCode) : null);
   // A reader assigned to rounds sees only theirs.
-  res.json({ packets: list.filter((p) => (p.visible || open) && roundAllowed(rounds, p.round)).map((p) => p.round) });
+  const shown = list.filter((p) => (p.visible || open) && roundAllowed(rounds, p.round));
+  // Each round's file name, for the moderator to name the packet by in MODAQ
+  // (a game's QBJ `packets` field), where the round has one.
+  const sources = Object.fromEntries(shown.filter((p) => p.source).map((p) => [p.round, p.source]));
+  res.json({ packets: shown.map((p) => p.round), sources });
 }));
 
 app.post('/api/rooms/:code/packets', ah(async (req, res) => {
@@ -2155,7 +2161,7 @@ app.post('/api/rooms/:code/packets', ah(async (req, res) => {
     }
   }
   // A moderator uploading their own round makes it usable (visible) right away.
-  const saved = await artifacts.savePacket(bucket, req.body?.round, packet, { visible: true, uploadedBy: room.code });
+  const saved = await artifacts.savePacket(bucket, req.body?.round, packet, { visible: true, uploadedBy: room.code, source: req.body?.source });
   res.json(saved);
 }));
 
@@ -2671,7 +2677,7 @@ app.get('/t/:code/buzzpoints.zip', ah(async (req, res) => {
   for (const p of await artifacts.listPackets(bucket)) {
     let packet = null;
     try { packet = JSON.parse(await artifacts.getPacket(bucket, p.round)); } catch { /* a damaged packet is left out */ }
-    rounds.push({ round: p.round, tiebreaker: p.tiebreaker, packet });
+    rounds.push({ round: p.round, tiebreaker: p.tiebreaker, packet, source: p.source });
   }
   // ?games=1: just the game files, for a set that is already on the site (a
   // mirror of someone else's set): each names its packet by the file the

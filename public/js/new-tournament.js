@@ -417,7 +417,7 @@ async function uploadPackets(r) {
       const packet = JSON.parse(await file.text());
       if (!Array.isArray(packet.tossups)) throw new Error('no tossups');
       const round = file.name.replace(/\.[^.]+$/, '');
-      await api('POST', `/api/tournaments/${r.code}/packets`, { directorToken: r.directorToken, round, packet });
+      await api('POST', `/api/tournaments/${r.code}/packets`, { directorToken: r.directorToken, round, packet, source: file.name });
       uploaded++;
     } catch { /* skip invalid file */ }
   }

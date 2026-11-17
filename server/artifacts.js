@@ -146,6 +146,15 @@ async function setPacketMeta(bucket, meta) {
   await writeAtomic(path.join(bucketDir(bucket), 'packets', '_meta.json'), JSON.stringify(meta, null, 2));
 }
 
+// A packet file's name as a QBJ's `packets` field gives it: no folders, no
+// extension, nothing unprintable, at most 200 characters. undefined if blank.
+export function sourceName(name) {
+  if (typeof name !== 'string') return undefined;
+  const s = name.replace(/^.*[\\/]/, '').replace(/\.(json|docx|doc|pdf)$/i, '')
+    .replace(/\p{Cc}/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
+  return s || undefined;
+}
+
 // opts.visible controls whether moderators can see/load the round. Director
 // uploads default to hidden; a moderator uploading their own round marks it
 // visible. opts.tiebreaker marks the packet as a pool of tiebreaker questions.
@@ -169,11 +178,18 @@ export async function savePacket(bucket, round, jsonText, opts = {}) {
     // The room whose moderator uploaded it, or null for the director's. A
     // moderator may replace only their own room's upload (see packetOwner).
     uploadedBy: opts.uploadedBy !== undefined ? opts.uploadedBy : (prev.uploadedBy ?? null),
+    // The name of the file it came from, less the extension: what a game's
+    // QBJ `packets` field names, since buzzpoint importers match that against
+    // the set's packet file names. The round label is only a label ("1",
+    // "Round 1"). Every save is a new file, so one sent without a name (an
+    // older moderator page) leaves the round with none, not the last file's.
+    ...(sourceName(opts.source) ? { source: sourceName(opts.source) } : {}),
     // A new version of a round keeps its place in the director's order.
     ...(Number.isFinite(prev.order) ? { order: prev.order } : {}),
   };
   await setPacketMeta(bucket, meta);
-  return { round: name, visible: meta[name].visible, tiebreaker: meta[name].tiebreaker, tossups: meta[name].tossups };
+  return { round: name, visible: meta[name].visible, tiebreaker: meta[name].tiebreaker, tossups: meta[name].tossups,
+    source: meta[name].source };
 }
 
 // Is there already a packet under this round label, and who put it there?
@@ -212,7 +228,9 @@ export async function listPackets(bucket) {
         tiebreaker: !!meta[round]?.tiebreaker,
         // undefined for a round saved before the count was recorded
         tossups: meta[round]?.tossups,
-        order: meta[round]?.order
+        order: meta[round]?.order,
+        // the uploaded file's name (see savePacket); undefined for older rounds
+        source: meta[round]?.source
       }))
       .sort(packetOrderCompare);
   } catch (e) { if (e.code === 'ENOENT') return []; throw e; }

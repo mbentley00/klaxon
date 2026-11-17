@@ -75,9 +75,24 @@ export function buzzpointsGame(game, packetName) {
 }
 
 /**
+ * What a game's `packets` field should say outside the full export: the name
+ * of the packet file it was read from. A moderator page that knows it writes
+ * it into the game itself; before that, MODAQ was handed the round label
+ * ("1", "Round 1"), so a game whose `packets` is just its round label is
+ * named by the file the round was uploaded from (`source`), when Klaxon has
+ * it, and keeps its round label when it doesn't.
+ */
+export function gamePacketName(qbj, round, source) {
+  const own = typeof qbj?.packets === 'string' ? qbj.packets.trim() : '';
+  if (own && own !== String(round ?? '').trim()) return own;
+  return source || String(round ?? '');
+}
+
+/**
  * The export's files, as [{ name, data }] for zip.buildZip.
  * `rounds` is the tournament's rounds in the director's order:
- * [{ round, tiebreaker, packet }] (packet = the stored packet JSON, or null).
+ * [{ round, tiebreaker, packet, source }] (packet = the stored packet JSON, or
+ * null; source = the name of the file it was uploaded from, if known).
  * `matches` are the stored games ({ qbj }), removed ones already left out.
  * Games still in progress, and rounds with no packet or no game, are left out.
  */
@@ -107,9 +122,9 @@ export function tournamentBuzzpointsExport(t, rounds, matches, { gamesOnly = fal
         && Array.isArray(q.match_teams) && q.match_teams.length >= 2);
     if (roundGames.length === 0 || (!r.packet && !gamesOnly)) return;
 
-    // Games only (for a set already on the site): `packets` is the round's own
-    // name, which is the name of the packet file it was uploaded from.
-    const packetName = gamesOnly ? String(r.round)
+    // Games only (for a set already on the site): `packets` names the set's
+    // own packet file (see gamePacketName), game by game.
+    const packetName = gamesOnly ? null
       : `Packet-${String(number).padStart(pad, '0')} - ${fileSafe(r.round) || 'Round'}`;
     if (!gamesOnly) {
       files.push({ name: `${edition}/packet_files/${packetName}.json`, data: JSON.stringify(r.packet, null, 2) });
@@ -120,7 +135,7 @@ export function tournamentBuzzpointsExport(t, rounds, matches, { gamesOnly = fal
 
     const used = new Set();
     for (const game of roundGames) {
-      const qbj = buzzpointsGame(game, packetName);
+      const qbj = buzzpointsGame(game, packetName ?? gamePacketName(game, r.round, r.source));
       // The same two teams twice in a round (a replay): the room tells them apart.
       const base = gameFileName(game, number, { pace: paceName });
       let name = base;

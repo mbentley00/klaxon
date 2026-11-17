@@ -803,7 +803,9 @@ function initModaq() {
         const round = rounds[fi];
         // Only a ticked box changes the setting: a corrected file for an
         // existing tiebreaker round mustn't turn it back into a playing round.
-        await api('POST', `/api/tournaments/${code}/packets`, { directorToken, round, packet, ...(tiebreaker ? { tiebreaker } : {}) });
+        // The file's own name goes too: games name their packet by it (QBJ
+        // `packets`), which is what buzzpoint importers match on.
+        await api('POST', `/api/tournaments/${code}/packets`, { directorToken, round, packet, source: file.name, ...(tiebreaker ? { tiebreaker } : {}) });
         ok++;
       } catch { /* skip bad file */ }
     }
@@ -1295,7 +1297,7 @@ function replaceButton(p, number) {
       + (p.games > 0 ? '\n\nGames already played keep their scores.' : ''))) return;
     btn.disabled = true;
     try {
-      await api('PUT', `/api/tournaments/${code}/packets/${qt(p.round)}`, { directorToken, packet });
+      await api('PUT', `/api/tournaments/${code}/packets/${qt(p.round)}`, { directorToken, packet, source: file.name });
       msay(`Replaced the Round ${number} packet with "${file.name}".`);
       refreshPackets();
       refreshTiebreakers();
