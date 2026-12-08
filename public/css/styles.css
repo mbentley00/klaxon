@@ -1014,6 +1014,17 @@ body.compact .scoresheet { display: none; }
 }
 .sheet-dialog::backdrop { background: rgba(0, 0, 0, .45); }
 
+/* A player's errata: the flag under the buzzer and MODAQ's errata dialog. */
+.errata-line { margin-top: 8px; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.errata-dialog { width: min(96vw, 520px); }
+.errata-body { padding: 12px 16px 0; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; max-height: 70dvh; }
+.errata-body textarea { width: 100%; box-sizing: border-box; font: inherit; }
+.errata-answer { opacity: .8; max-height: 25vh; overflow-y: auto; }
+.errata-list { list-style: none; margin: 4px 0 0; padding: 0; }
+.errata-list li { display: flex; align-items: baseline; gap: 8px; padding: 2px 0; }
+.errata-list li > button:first-child { flex: 1; text-align: left; background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; box-shadow: none; border-radius: 0; font-weight: 400; text-transform: none; letter-spacing: 0; }
+.errata-foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding: 12px 16px 14px; }
+
 /* The roster editor: a paste box, then one row per team. */
 .roster-dialog { width: min(96vw, 960px); }
 /* Head and Save bar stay put; only the middle scrolls. (The dialog clips its
@@ -1721,6 +1732,16 @@ body.compact #shootout-view, body.compact #chat-view, body.compact #session-view
   justify-content: center; gap: 10px; font-weight: 600;
   border: 2px solid var(--line); border-radius: var(--radius);
 }
+/* The moderator's list of people asking to join off the roster. */
+.join-requests { margin: 8px 0 12px; padding: 8px 10px; border: 2px solid var(--warn); border-radius: var(--radius); background: var(--warn-bg); }
+.join-requests h4 { margin: 0 0 6px; color: var(--warn); }
+.join-requests .jr-row + .jr-row { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--warn); }
+.join-requests .jr-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 4px; }
+.join-requests .jr-name { width: 11em; padding: 3px 6px; }
+.join-requests .jr-msg:empty { display: none; }
+.join-requests .jr-msg { display: block; margin-top: 4px; font-size: .85rem; }
+/* Asked to join off the roster: waiting on the moderator. */
+.pending-banner { background: var(--warn-bg); color: var(--warn); border-color: var(--warn); }
 /* Your team, under the buzzer. */
 .me-line { margin-top: 10px; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; font-size: .9rem; }
 .me-line .hint { flex-basis: 100%; text-align: center; margin: 0; }
@@ -1879,5 +1900,12 @@ body.signin-wait main > :not(#signin-gate):not(#signin-checking) { display: none
 .api-mode-choice input[type=radio] { width: auto; min-width: 0; padding: 0; height: auto; }
 .api-mode-choice > span { flex: 1 1 auto; min-width: 0; font-size: .92rem; }
 
-/* Create page: the scoresheet choice sits under "Use MODAQ", as a kind of it. */
-.create-sheet { margin-left: 1.8em; }
+
+/* Tournament structure: divisions and brackets, a team per row. */
+.grouping .grouping-head select { max-width: 340px; }
+.grouping .grouping-counts { margin: 0; }
+.grouping-table-wrap { overflow-x: auto; margin-top: 10px; }
+.grouping-table { border-collapse: collapse; width: 100%; font-size: .92rem; }
+.grouping-table th, .grouping-table td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--soft); }
+.grouping-table th { font-size: .8rem; color: var(--muted); }
+.grouping-table select { min-height: 34px; padding: .25em .5em; }

@@ -816,13 +816,30 @@ export async function getErrata(bucket) {
 
 const scopeKey = (e) => `${String(e?.room || '').toUpperCase()}|${String(e?.round ?? '')}`;
 
-// Replace all errata for the (room, round) scope with `entries`, leaving other
-// scopes untouched. Returns the merged full list.
-export async function replaceErrataForScope(bucket, { room, round }, entries) {
+// One change to a bucket's errata.json at a time: each is read, change, write,
+// and two at once (a moderator's save and a player's, or two players') would
+// lose one.
+const errataQueues = new Map();
+function errataTurn(bucket, fn) {
+  const key = bucketDir(bucket);
+  const next = (errataQueues.get(key) || Promise.resolve()).then(fn, fn);
+  const tail = next.catch(() => {});
+  errataQueues.set(key, tail);
+  tail.then(() => { if (errataQueues.get(key) === tail) errataQueues.delete(key); });
+  return next;
+}
+
+// Replace all of the MODERATOR's errata for the (room, round) scope with
+// `entries`, leaving other scopes (and what players sent, see
+// setPlayerErrata) untouched. Returns the merged full list.
+export function replaceErrataForScope(bucket, scope, entries) {
+  return errataTurn(bucket, () => replaceErrataNow(bucket, scope, entries));
+}
+async function replaceErrataNow(bucket, { room, round }, entries) {
   const file = path.join(bucketDir(bucket), 'errata.json');
   const current = await getErrata(bucket);
   const key = scopeKey({ room, round });
-  const kept = current.filter((e) => scopeKey(e) !== key);
+  const kept = current.filter((e) => scopeKey(e) !== key || e.source === 'player');
   const normalized = (Array.isArray(entries) ? entries : []).map((e) => ({
     room: String(room || '').toUpperCase(),
     round: String(round ?? ''),
@@ -835,6 +852,37 @@ export async function replaceErrataForScope(bucket, { room, round }, entries) {
   const merged = [...kept, ...normalized];
   await writeAtomic(file, JSON.stringify(merged, null, 2));
   return merged;
+}
+
+// What ONE player says was wrong with questions of one round in one room.
+// Sending again replaces what they sent before for that round (an edit, or a
+// removal), and touches nobody else's. Blank entries are dropped.
+const PLAYER_ERRATA_MAX = 30;
+export function setPlayerErrata(bucket, { room, round, playerId, name, team }, entries) {
+  return errataTurn(bucket, async () => {
+    const file = path.join(bucketDir(bucket), 'errata.json');
+    const current = await getErrata(bucket);
+    const key = scopeKey({ room, round });
+    const kept = current.filter((e) => !(e.source === 'player' && e.playerId === playerId && scopeKey(e) === key));
+    const seen = new Set();
+    const mine = [];
+    for (const e of Array.isArray(entries) ? entries.slice(0, PLAYER_ERRATA_MAX) : []) {
+      const questionNumber = Math.floor(Number(e?.questionNumber)) || 0;
+      const questionType = e?.questionType === 'bonus' ? 'bonus' : 'tossup';
+      const text = String(e?.text ?? '').trim().slice(0, 2000);
+      const k = `${questionType}${questionNumber}`;
+      if (questionNumber < 1 || questionNumber > 500 || !text || seen.has(k)) continue;
+      seen.add(k);
+      mine.push({
+        room: String(room || '').toUpperCase(), round: String(round ?? ''),
+        questionNumber, questionType, thrownOut: false, text,
+        at: Date.now(), source: 'player', playerId,
+        by: String(name ?? '').slice(0, 60), team: String(team ?? '').slice(0, 100)
+      });
+    }
+    await writeAtomic(file, JSON.stringify([...kept, ...mine], null, 2));
+    return mine.length;
+  });
 }
 
 // --- tournament structure (phases + divisions) -----------------------------

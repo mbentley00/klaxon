@@ -9,7 +9,7 @@ import { PORT, DEFAULTS } from './config.js';
 import { uuid, secretToken } from './ids.js';
 import * as store from './store.js';
 import * as artifacts from './artifacts.js';
-import { computeStats, liveGameRows, protestRows } from './stats.js';
+import { computeStats, liveGameRows, protestRows, viewStats } from './stats.js';
 import * as protests from './protests.js';
 import * as answers from './answers.js';
 import * as playtest from './playtest.js';
@@ -251,7 +251,10 @@ app.get('/api/rooms/:code', ah(async (req, res) => {
     // and (when the room asks players to identify from the roster) the teams
     // and players to choose from.
     requireTeam: !!room.settings.requireTeam && !room.settings.shootout,
-    rosterJoin: !!room.settings.rosterJoin,
+    rosterJoin: store.rosterJoinOn(room),
+    // A tournament room takes only its roster's players: someone who isn't on
+    // it asks the moderator, and picks their team from the list.
+    rosterRequired: rosterRequired(room, room.tournamentTeams || []),
     // A shootout has no teams to type, so the gate drops the box entirely.
     shootout: !!room.settings.shootout,
     roster: store.joinRoster(room)
@@ -273,7 +276,8 @@ app.post('/api/tournaments', ah(async (req, res) => {
     buzzPoints: req.body?.buzzPoints === true,
     playtest: req.body?.playtest === true,
     showQuestions: req.body?.showQuestions === true,
-    questionLag: req.body?.questionLag
+    questionLag: req.body?.questionLag,
+    playerErrata: req.body?.playerErrata === true
   });
   // Whoever makes a tournament can read in it.
   await approveDirector(t, account);
@@ -600,7 +604,8 @@ app.get('/api/tournaments/:code', (req, res) => {
     buzzPoints: t.buzzPoints === true,
     playtest: t.playtest === true,
     showQuestions: t.showQuestions === true,
-    questionLag: t.questionLag ?? 2
+    questionLag: t.questionLag ?? 2,
+    playerErrata: t.playerErrata === true
   });
 });
 
@@ -984,6 +989,10 @@ app.patch('/api/tournaments/:code/settings', ah(async (req, res) => {
   if (typeof b.showQuestions === 'boolean'
     && (b.showQuestions !== (t.showQuestions === true) || (b.questionLag != null && Number(b.questionLag) !== t.questionLag))) {
     applyShowQuestions(t, b.showQuestions, b.questionLag);
+  }
+  if (typeof b.playerErrata === 'boolean' && b.playerErrata !== (t.playerErrata === true)) {
+    store.setPlayerErrata(t, b.playerErrata);
+    eachRoom(t, emitState);   // players' pages show or hide the flag at once
   }
   // Room names (blank: the room shows its code). Only this tournament's rooms.
   if (b.roomNames && typeof b.roomNames === 'object') {
@@ -2500,7 +2509,10 @@ app.get('/api/rooms/:code/errata', ah(async (req, res) => {
   const room = roomOr(res, req.params.code); if (!room) return;
   const rounds = await roomRounds(room, reqToken(req), reqSession(req));
   if (!rounds) return res.status(403).json({ error: 'forbidden' });
-  res.json({ errata: (await artifacts.getErrata(store.bucketForRoom(room))).filter((e) => roundAllowed(rounds, e.round)) });
+  // The moderator's own: what players sent is theirs (and the director's to
+  // read), and a moderator page that loaded it would save it back as its own.
+  res.json({ errata: (await artifacts.getErrata(store.bucketForRoom(room)))
+    .filter((e) => e.source !== 'player' && roundAllowed(rounds, e.round)) });
 }));
 
 app.put('/api/rooms/:code/errata', ah(async (req, res) => {
@@ -2540,17 +2552,26 @@ async function statsFor(code) {
   else statsCache.delete(key);
   return data;
 }
-// One served report page, rendered once per stats computation.
-function servedReport(code, page, data) {
+// One served report page, rendered once per stats computation. `view`: a
+// division or bracket's name (?view=), the report narrowed to its teams; an
+// unknown one is the whole report.
+function servedReport(code, page, data, view = '') {
+  const stats = (view && viewStats(data.stats, view)) || data.stats;
+  const key = stats.view ? `${page}\u0000${stats.view.name}` : page;
   const c = statsCache.get(String(code || '').toUpperCase());
-  const cached = c?.data === data ? c.pages.get(page) : null;
+  const cached = c?.data === data ? c.pages.get(key) : null;
   if (cached) return cached;
+  const link = viewLink(stats.view?.name);
+  const views = (data.stats.views || []).length ? [
+    { label: 'All teams', href: viewLink('')(page), current: !stats.view },
+    ...data.stats.views.map((v) => ({ label: v.name, href: viewLink(v.name)(page), current: stats.view?.name === v.name })),
+  ] : [];
   // Served pages are the live view: auto-refresh so a projected standings stays
   // current as moderators sync (the Live Games page refreshes faster). The
   // downloaded zip keeps the pristine YF format.
-  const html = renderReport(page, data.stats, servedLink)
+  const html = renderReport(page, stats, link, undefined, { views })
     .replace('<HEAD>', `<HEAD>\n<meta http-equiv="refresh" content="${page === 'live' ? 20 : 60}">`);
-  if (c?.data === data) c.pages.set(page, html);
+  if (c?.data === data) c.pages.set(key, html);
   return html;
 }
 
@@ -2576,11 +2597,17 @@ app.get('/api/tournaments/:code/structure', ah(async (req, res) => {
   const t = tournamentOr(res, req.params.code); if (!t) return;
   if (!directorOk(t, req.query.directorToken)) return res.status(403).json({ error: 'forbidden' });
   const bucket = { kind: 't', code: t.code };
-  const [structure, matches] = await Promise.all([artifacts.getStructure(bucket), artifacts.readAllExports(bucket)]);
+  const [structure, matches, rosterText] = await Promise.all([artifacts.getStructure(bucket), artifacts.readAllExports(bucket),
+    artifacts.getRoster(bucket).catch(() => null)]);
   const bare = computeStats(matches);
+  // The roster's teams in its order (their seeds, for splitting into
+  // brackets before anyone has played), then any team only the games know.
+  let roster = [];
+  try { if (rosterText) roster = parseQbjRoster(rosterText).teams.sort((a, b) => a.seed - b.seed).map((x) => x.name); } catch { roster = []; }
+  const played = bare.teamsGlobal.map((x) => x.name).filter((n) => !roster.includes(n)).sort();
   res.json({
     structure: structure || { phases: [], divisions: [] },
-    teams: bare.teamsGlobal.map((x) => x.name).sort(),
+    teams: [...roster, ...played],
     rounds: bare.rounds.map((x) => x.round),
   });
 }));
@@ -2618,6 +2645,11 @@ app.get('/api/tournaments/:code/live', ah(async (req, res) => {
 
 // Links between the served report pages (relative to /t/CODE/stats/).
 const servedLink = (page, hash) => `${page}${hash ? '#' + hash : ''}`;
+// The same, keeping a view (a division or bracket) from page to page. The
+// report's links are unquoted attributes: no quotes or spaces in them.
+const viewLink = (view) => (view
+  ? (page, hash) => `${page}?view=${encodeURIComponent(view).replace(/'/g, '%27')}${hash ? '#' + hash : ''}`
+  : servedLink);
 
 app.get('/t/:code/stats', (req, res) => res.redirect(`/t/${req.params.code}/stats/standings`));
 
@@ -2626,7 +2658,7 @@ app.get('/t/:code/stats/:page', ah(async (req, res) => {
   if (!REPORT_PAGES.has(page)) return res.status(404).send('Unknown report page.');
   const data = await statsFor(req.params.code);
   if (!data) return res.status(404).send('Tournament not found.');
-  res.type('html').send(servedReport(req.params.code, page, data));
+  res.type('html').send(servedReport(req.params.code, page, data, String(req.query.view || '')));
 }));
 
 // --- Buzzpoints (director-only: answer lines are in it) ---------------------
@@ -2790,7 +2822,7 @@ app.get('/s/:token/:page', ah(async (req, res) => {
   if (!REPORT_PAGES.has(page)) return res.status(404).send('Unknown report page.');
   const data = await statsFor(hit.t.code);
   if (!data) return res.status(404).send(SHARE_GONE);
-  res.type('html').send(servedReport(hit.t.code, page, data));
+  res.type('html').send(servedReport(hit.t.code, page, data, String(req.query.view || '')));
 }));
 
 // Download the whole report as a YellowFruit-style set of HTML files, zipped.
@@ -3009,6 +3041,60 @@ const io = new Server(httpServer, {
 // client cannot claim a physically impossible early press).
 // ---------------------------------------------------------------------------
 const sock = new Map(); // socket.id -> { roomCode, playerId, minRtt }
+
+// Whether a tournament room admits only its roster's players. Only when there
+// is a roster to pick from: a tournament that never entered one has nobody to
+// call official, and its rooms take typed names as before.
+function rosterRequired(room, tteams) {
+  if (!room.tournamentCode || room.settings.shootout || room.correctionOf) return false;
+  return [...(tteams || []), ...(room.roster?.teams || [])].some((t) => t.players?.length);
+}
+const normKey = (v) => String(v ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+// The roster's spelling of a team a player named (case and punctuation aside).
+function findRosterTeam(room, tteams, name) {
+  const key = normKey(name);
+  if (!key) return null;
+  return [...(room.roster?.teams || []), ...(tteams || [])].find((t) => normKey(t.name) === key)?.name || null;
+}
+// A roster player by the name typed, on the team typed.
+function findRosterPlayer(room, tteams, team, name) {
+  const tkey = normKey(team), pkey = normKey(name);
+  if (!tkey || !pkey) return null;
+  for (const t of [...(room.roster?.teams || []), ...(tteams || [])]) {
+    if (normKey(t.name) !== tkey) continue;
+    const player = t.players.find((p) => normKey(p) === pkey);
+    if (player) return { team: t.name, player };
+  }
+  return null;
+}
+// A browser's sockets, handed to the seat it now shares (see "seats" in store.js).
+function moveSockets(room, fromId, toId) {
+  if (!fromId || fromId === toId) return;
+  for (const [sid, ctx] of sock) {
+    if (ctx.roomCode !== room.code || ctx.playerId !== fromId) continue;
+    ctx.playerId = toId;
+    ctx.deviceId = ctx.deviceId || fromId;
+    store.attachSocket(room, toId, sid, ctx.deviceId);
+  }
+}
+// This browser plays as `holder` from here on. A member of its own (someone
+// who joined under another name, or was waiting to be let in) is dropped.
+function takeSeat(room, deviceId, holder) {
+  if (!deviceId || deviceId === holder.id) return holder.id;
+  const own = room.members.get(deviceId);
+  if (own && (own.role === 'player' || own.role === 'pending')) {
+    store.dropMember(room, deviceId);
+    moveSockets(room, deviceId, holder.id);
+  }
+  store.shareSeat(room, deviceId, holder.id);
+  return holder.id;
+}
+// Something for one member's own page (every tab of theirs).
+function emitToMember(room, playerId, event, payload) {
+  for (const [sid, ctx] of sock) {
+    if (ctx.roomCode === room.code && ctx.playerId === playerId) io.sockets.sockets.get(sid)?.emit(event, payload);
+  }
+}
 
 // A player joined a roster room without picking themselves out of the roster.
 // Kept with the tournament (so the director sees it whenever they look) and
@@ -3562,6 +3648,13 @@ io.on('connection', (socket) => {
       });
     }
 
+    // In a tournament room a player is a seat, and this browser may share one
+    // with another of theirs (see "seats" in store.js): from here on
+    // `payload.playerId` is the member it plays as, `deviceId` the browser.
+    const deviceId = payload?.playerId;
+    const seated = role === 'player' && !!payload && !!room.tournamentCode && !room.settings.shootout && !room.correctionOf;
+    if (seated) payload.playerId = store.deviceSeatId(room, deviceId);
+
     // "Require team name": players must identify their team before the room
     // admits them. Staff and spectators are exempt, and a member who already
     // has a team on record keeps it across reconnects without resending it.
@@ -3622,6 +3715,55 @@ io.on('connection', (socket) => {
           rosterPlayer = saved.player;
         }
       }
+      // Someone already on the roster here (picked, linked by the moderator,
+      // or added by them) who reconnects without saying so again.
+      const known = room.members.get(payload?.playerId);
+      if (!claim && !rosterPlayer && known?.role === 'player') {
+        const was = known.rosterTeam && known.rosterPlayer
+          ? { team: known.rosterTeam, player: known.rosterPlayer } : known.claim;
+        if (was && onRoster(was.team, was.player)) {
+          claim = { team: was.team, player: was.player };
+          rosterTeam = joinTeam = was.team;
+          rosterPlayer = was.player;
+        }
+      }
+      // A name typed exactly as the roster has it, on that team, is that player.
+      if (!claim && !rosterPlayer && !payload?.guest) {
+        const hit = findRosterPlayer(room, tteams, joinTeam, joinName);
+        if (hit) {
+          claim = hit;
+          rosterTeam = joinTeam = hit.team;
+          rosterPlayer = joinName = hit.player;
+        }
+      }
+      // One seat per roster player: a second browser saying it is someone
+      // already here plays as them, with no questions asked. A browser that
+      // shared a seat and now says it is someone else goes back to its own.
+      if (seated && claim) {
+        const holder = store.seatHolder(room, claim);
+        if (holder && holder.id !== payload.playerId) {
+          payload.playerId = takeSeat(room, deviceId, holder);
+        } else if (!holder && payload.playerId !== deviceId) {
+          store.leaveSeat(room, deviceId);
+          payload.playerId = deviceId;
+        }
+      } else if (seated && !rosterRequired(room, tteams) && !room.members.has(payload.playerId)) {
+        // No roster to pick from: the same name on the same team is the same player.
+        const holder = store.seatHolderByName(room, joinTeam, joinName);
+        if (holder) payload.playerId = takeSeat(room, deviceId, holder);
+      }
+      // Nobody plays in a tournament room without being on its roster: anyone
+      // else asks the moderator, and watches until they're added (or not).
+      if (!claim && rosterRequired(room, tteams)) {
+        const team = findRosterTeam(room, tteams, joinTeam);
+        const name = String(joinName ?? '').trim().replace(/\s+/g, ' ');
+        if (!team) return ack?.({ error: 'team_not_in_tournament' });
+        if (!name || name === 'Player') return ack?.({ error: 'name_required' });
+        role = 'pending';
+        joinTeam = team;
+        joinName = name;
+        rosterTeam = rosterPlayer = undefined;
+      }
       const playing = new Set(store.playingTeamNames(room));
       if (rosterTeam && !playing.has(rosterTeam) &&
           (room.tournamentTeams || []).some((t) => t.name === rosterTeam)) {
@@ -3645,6 +3787,19 @@ io.on('connection', (socket) => {
       else if (payload?.guest || payload?.rosterPlayer) member.claim = null;
       store.refreshWaiting(room);
     }
+    if (role === 'pending') {
+      member.accountId = accounts.accountForSession(payload?.sessionToken)?.id || null;
+      member.claim = null;
+      member.rosterTeam = member.rosterPlayer = null;
+      room.queue = room.queue.filter((q) => q.playerId !== member.id);
+      // A new request (not the same one reconnecting): the moderator hears it.
+      if (!member.requestedAt) {
+        member.requestedAt = Date.now();
+        // The tossup they turned up on: if they're let in, they come in there.
+        if (store.seatGateOn(room)) member.arrivedQ = store.arrivalQuestion(room);
+        emitToStaff(room.code, 'join_request', { playerId: member.id, name: member.name, team: member.team });
+      }
+    }
 
     // Joining another room of the tournament is leaving the earlier ones this
     // browser has dropped out of, once their game is over (or isn't theirs).
@@ -3662,7 +3817,7 @@ io.on('connection', (socket) => {
 
     // Someone joined a roster room under a name the roster doesn't have: the
     // director wants to know (a sub, a late addition, or a typo to fix).
-    if (role === 'player' && member.offRoster && room.settings.rosterJoin) {
+    if (role === 'player' && member.offRoster && store.rosterJoinOn(room)) {
       recordOffRosterJoin(room, member).catch((e) => console.error('off-roster alert failed:', e));
     }
 
@@ -3677,6 +3832,8 @@ io.on('connection', (socket) => {
     // MODAQ player, so their buzzes report the right name.
     if (role === 'player' && room.roster) {
       try { store.autoLinkRosterPlayers(room); } catch { /* linking is best-effort */ }
+      // ...and anyone on a playing team the game's roster didn't have is put on it.
+      try { store.seatPlayers(room); } catch { /* best-effort */ }
     }
 
     // Whether this staff socket may receive packet-bearing payloads (the
@@ -3686,11 +3843,12 @@ io.on('connection', (socket) => {
       try { packetOk = await readerAccessOk(room, payload?.sessionToken); } catch { packetOk = false; }
     }
     socket.join(room.code);
-    store.attachSocket(room, member.id, socket.id);
+    store.attachSocket(room, member.id, socket.id, deviceId || member.id);
     sock.set(socket.id, {
       ...sock.get(socket.id),
       roomCode: room.code,
       playerId: member.id,
+      deviceId: deviceId || member.id,
       staffRole,
       staffRounds,
       viaToken: !!token && (token === room.readerToken || token === room.coReaderToken),
@@ -3744,6 +3902,10 @@ io.on('connection', (socket) => {
     if (room.ended) return;   // the host called it: the buzzer is off
     // Here for the next game: this one isn't theirs to buzz in.
     if (store.waitingForNextGame(room, room.members.get(ctx.playerId))) return;
+    // Only a player MODAQ's game has in its lineup buzzes (see "seats" in
+    // store.js): anyone else is on the way in, sat out, or not on a team.
+    const seat = store.seatState(room, room.members.get(ctx.playerId));
+    if (seat && seat !== 'playing') return;
     // Their team has had its answer to this tossup (see store.teamLockedOut).
     if (store.teamLockedOut(room, room.members.get(ctx.playerId))) return;
     // A bonus is being read: nobody buzzes until the next tossup.
@@ -3911,6 +4073,65 @@ io.on('connection', (socket) => {
         }
         emitState(room);
         return ack?.({ ok: true });
+      // Someone asked to join off the roster: the moderator adds them (to the
+      // tournament roster, so they're on it in every room and in the stats),
+      // or says they're one of the roster's players under another spelling
+      // (`name` is then that player), or turns them away.
+      case 'approve_join': {
+        const m = room.members.get(payload?.playerId);
+        if (!m || m.role !== 'pending') return ack?.({ error: 'no_request' });
+        const tteams = await tournamentTeamsFor(room);
+        const team = findRosterTeam(room, tteams, payload?.team || m.team);
+        if (!team) return ack?.({ error: 'no_team' });
+        const typed = String(payload?.name || m.name || '').trim().replace(/\s+/g, ' ').slice(0, 60);
+        if (!typed) return ack?.({ error: 'no_name' });
+        const listed = findRosterPlayer(room, tteams, team, typed);
+        const name = listed?.player || typed;
+        const by = store.memberName(room, ctx.playerId);
+        // "They are…" someone already here on another device: this browser
+        // joins that player instead of becoming a second one.
+        const holder = listed ? store.seatHolder(room, { team, player: name }) : null;
+        if (holder && holder.id !== m.id) {
+          const acct = m.accountId ? accounts.getAccount(m.accountId) : null;
+          if (acct && room.tournamentCode) accounts.setRosterPick(acct, room.tournamentCode, { team, player: name });
+          const device = m.id;
+          takeSeat(room, device, holder);
+          for (const [sid, c] of sock) {
+            if (c.roomCode === room.code && c.deviceId === device) {
+              io.sockets.sockets.get(sid)?.emit('join_approved', { team, player: name });
+            }
+          }
+          emitState(room);
+          return ack?.({ ok: true, team, player: name, added: false, playing: !!holder.rosterPlayer });
+        }
+        if (!listed) {
+          try {
+            await artifacts.addMatchPlayersToRoster(store.bucketForRoom(room),
+              { match_teams: [{ team: { name: team }, match_players: [{ player: { name } }] }] });
+          } catch (e) { console.error('roster add failed:', e); }
+          room._ttAt = 0;   // read the roster again next time it's wanted
+        }
+        const res = store.approveJoin(room, m.id, team, name, by);
+        if (res.error) return ack?.(res);
+        const acct = m.accountId ? accounts.getAccount(m.accountId) : null;
+        if (acct && room.tournamentCode) accounts.setRosterPick(acct, room.tournamentCode, { team, player: name });
+        // The director hears about a name the roster didn't have.
+        if (!listed && room.tournamentCode) {
+          artifacts.addRosterAlert({ kind: 't', code: room.tournamentCode },
+            { room: room.code, playerId: m.id, name, team, addedBy: by || 'the moderator', at: Date.now() })
+            .catch((e) => console.error('roster alert failed:', e));
+        }
+        emitToMember(room, m.id, 'join_approved', { team, player: name });
+        emitState(room);
+        return ack?.({ ok: true, team, player: name, added: !listed, playing: res.playing });
+      }
+      case 'deny_join': {
+        const id = payload?.playerId;
+        if (!store.denyJoin(room, id, store.memberName(room, ctx.playerId))) return ack?.({ error: 'no_request' });
+        kickPlayer(room, id, 'join_denied');
+        emitState(room);
+        return ack?.({ ok: true });
+      }
       // The moderator takes the protest: from here both teams may write (H.3).
       case 'protest_open': {
         const res = protests.open(room, payload?.id);
@@ -4086,6 +4307,8 @@ io.on('connection', (socket) => {
       case 'set_member_team': {
         const r = store.setMemberTeam(room, payload.playerId, payload.team);
         if (r.error) return ack?.(r);
+        // On a playing team now: they get a seat in its game.
+        try { store.seatPlayers(room); } catch { /* best-effort */ }
         break;
       }
       case 'set_captain': {
@@ -4116,6 +4339,9 @@ io.on('connection', (socket) => {
       // room's roster, so every buzz can be reported as a real MODAQ player.
       case 'set_modaq_teams': {
         await tournamentTeamsFor(room);
+        // From the roll call (a new game), with who was sat out; the same
+        // action without `rollCall` is MODAQ's teams as they change mid-game.
+        if (payload.rollCall === true) store.startSeats(room, payload.teams);
         const r = store.setRosterFromGameTeams(room, payload.teams);
         if (r.error) return ack?.(r);
         break;
@@ -4155,7 +4381,9 @@ io.on('connection', (socket) => {
         let needLists = false;
         if (payload.lists === 'same') {
           if (!room.packetLists) needLists = true;
-        } else {
+        } else if (payload.qbj || Array.isArray(payload.answers)) {
+          // (Not when the reader's page clears its game at the end of a round:
+          // players writing up errata still want that packet's answer lines.)
           room.packetLists = { categories: payload.categories, answers: payload.answers, questions: payload.questions };
         }
         const lists = room.packetLists || {};
@@ -4163,6 +4391,8 @@ io.on('connection', (socket) => {
         const regulation = Number(payload.regulation ?? payload.export?.regulation);
         if (regulation > 0) room.regulation = regulation;
         store.teamLockoutFromGame(room, payload.qbj ?? null, payload.currentQuestion, payload.hasBonuses !== false);
+        // Who MODAQ has playing: the only buzzers that are on (see "seats").
+        store.lineupFromGame(room, payload.qbj ?? null);
         store.setScoresheet(room, payload.qbj ?? null, payload.currentQuestion, payload.hasBonuses !== false,
           payload.protests, lists.categories, lists.answers, lists.questions,
           // Which of a shootout's packets this game is, so the score can be
@@ -4491,6 +4721,23 @@ io.on('connection', (socket) => {
     const room = ctx && store.getRoom(ctx.roomCode);
     if (!room || !ctx.playerId) return ack?.({ error: 'no_room' });
     const playerId = ctx.playerId;
+    // On a second device too: only this one leaves, the player stays (see
+    // "seats" in store.js).
+    const seatMember = room.members.get(playerId);
+    if (seatMember?.role === 'player' && store.deviceCount(seatMember) > 1) {
+      const device = ctx.deviceId || playerId;
+      for (const [sid, c] of sock) {
+        if (c.roomCode !== room.code || c.playerId !== playerId || (c.deviceId || playerId) !== device) continue;
+        const sk = io.sockets.sockets.get(sid);
+        if (sk) { sk.emit('kicked', { reason: 'left' }); sk.leave(room.code); }
+        store.detachSocket(room, playerId, sid);
+        c.roomCode = null;
+        c.playerId = null;
+      }
+      store.leaveSeat(room, device);
+      emitState(room);
+      return ack?.({ ok: true });
+    }
     if (!store.removePlayer(room, playerId)) return ack?.({ error: 'not_a_player' });
     kickPlayer(room, playerId, 'left');
     try { store.refreshShootoutRoster(room); } catch { /* best-effort */ }
@@ -4507,6 +4754,40 @@ io.on('connection', (socket) => {
     if (result.error) return ack?.(result);
     emitState(room);
     ack?.(result);
+  });
+
+  // --- players' errata (a tournament option, see store.playerErrataOn) ----
+  // A player sends what they flagged in a round, written up: kept with the
+  // tournament, under their name. Sending again replaces what they sent.
+  socket.on('player_errata', async (payload, ack) => {
+    const ctx = sock.get(socket.id);
+    const room = ctx && store.getRoom(ctx.roomCode);
+    if (!room || !ctx.playerId) return ack?.({ error: 'no_room' });
+    if (!store.playerErrataOn(room)) return ack?.({ error: 'disabled' });
+    const actor = store.protestActor(room, ctx.playerId);
+    if (!actor) return ack?.({ error: 'not_player' });
+    const round = String(payload?.round ?? '').trim().slice(0, 40);
+    if (!round) return ack?.({ error: 'no_round' });
+    const now = Date.now();
+    if (now - (ctx.errataAt || 0) < 400) return ack?.({ error: 'slow_down' });
+    ctx.errataAt = now;
+    try {
+      const saved = await artifacts.setPlayerErrata(store.bucketForRoom(room),
+        { room: room.code, round, playerId: actor.id, name: actor.name, team: actor.team }, payload?.entries);
+      ack?.({ ok: true, saved });
+    } catch (e) {
+      console.error('player errata failed:', e);
+      ack?.({ error: 'not_saved' });
+    }
+  });
+  // The answer line for the question they're writing up, once the room has
+  // finished it (see store.errataAnswer). Null until then.
+  socket.on('errata_answer', (payload, ack) => {
+    const ctx = sock.get(socket.id);
+    const room = ctx && store.getRoom(ctx.roomCode);
+    if (!room || !ctx.playerId || !store.playerErrataOn(room)) return ack?.({ answer: null });
+    if (!store.protestActor(room, ctx.playerId) || payload?.questionType === 'bonus') return ack?.({ answer: null });
+    ack?.({ answer: store.errataAnswer(room, payload?.round, payload?.questionNumber) });
   });
 
   // --- playtest feedback (see playtest.js) -------------------------------
@@ -4635,7 +4916,10 @@ io.on('connection', (socket) => {
         // closing is nothing at all — either used to leave someone who was
         // still in the room (still buzzing) marked offline (see
         // store.detachSocket).
-        if (store.detachSocket(room, ctx.playerId, socket.id)) emitState(room);
+        // (One of several devices going is news too: the moderator's count.)
+        const member = room.members.get(ctx.playerId);
+        const devices = store.deviceCount(member);
+        if (store.detachSocket(room, ctx.playerId, socket.id) || store.deviceCount(member) !== devices) emitState(room);
       }
     }
     sock.delete(socket.id);

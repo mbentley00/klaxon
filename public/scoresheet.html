@@ -33,6 +33,7 @@
 
   <main class="sheet-main">
     <p id="loading" class="hint">Loading…</p>
+    <div id="join-requests" class="join-requests hidden" aria-live="polite"></div>
 
     <section id="denied" class="panel sheet-denied hidden">
       <h2>Staff only</h2>
@@ -44,10 +45,11 @@
     <section id="setup" class="sheet-setup hidden" aria-labelledby="setup-title">
       <div class="setup-head">
         <h1 id="setup-title">Set up the game</h1>
-        <label class="setup-round">Round
+        <div class="setup-round">
+          <label for="setup-round" id="setup-round-label">Round</label>
           <select id="setup-round"></select>
-        </label>
-        <input id="setup-round-other" class="hidden" placeholder="Round name" maxlength="40" aria-label="Round name" />
+          <input id="setup-round-other" class="hidden" placeholder="Round name" maxlength="40" aria-labelledby="setup-round-label" />
+        </div>
       </div>
       <p id="setup-schedule" class="setup-note hidden"></p>
       <div class="setup-teams" id="setup-teams"></div>
@@ -75,8 +77,12 @@
           <div class="recent">
             <h3>Last tossups</h3>
             <ol id="recent" class="recent-list"></ol>
-            <p class="hint">Double-click a cell in the sheet to change it, or tap a tossup number to enter it again.</p>
+            <p class="hint">Click a cell in the sheet to change it. Click a tossup's number to enter it again, or to skip ahead to it.</p>
           </div>
+          <details class="recent sheet-keys" id="sheet-keys">
+            <summary>Keys <kbd>?</kbd></summary>
+            <ul id="sheet-keys-list" class="keys-list"></ul>
+          </details>
         </aside>
       </div>
     </section>

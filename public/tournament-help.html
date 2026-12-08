@@ -109,8 +109,13 @@
       <p>Copy the rows from your registration sheet, header included (Team Name, Player 1, Player 2…).
         Click <strong>Paste or edit roster</strong>, paste, edit, then <strong>Save roster</strong>.
         A registration <code>.qbj</code> also works.</p>
-      <p>MODAQ and the player join screen use this roster. Names not on it are listed under
-        <em>Players not on the roster</em>.</p>
+      <p>MODAQ and the player join screen use this roster. Once it's entered, only players on it can
+        play: each one picks their team and name when they join. Someone who isn't on it chooses
+        <em>I'm not on the roster</em> and types their name. The room's moderator then adds them,
+        says which roster player they are, or turns them away. A player the moderator adds goes
+        on the tournament roster. A game in progress has them in its lineup from tossup 1, and
+        the moderator can change that under Player in MODAQ. They're listed under
+        <em>Players not on the roster</em> with who added them.</p>
 
       <h4>4. Make the rooms</h4>
       <p>On <strong>Rooms</strong>, enter a name prefix and a number and click <strong>Add</strong>.
@@ -196,6 +201,8 @@
       <h4>Errata and tiebreakers</h4>
       <p>Errata and thrown-out questions from MODAQ show on <strong>Game Data &amp; Protests</strong>.
         <em>Tiebreakers used</em> on the Packets tab shows which teams have heard each tiebreaker.</p>
+      <p>With <strong>Players can flag errata</strong> on (Edit settings), a player flags the question being read and
+        writes it up when the round ends. Theirs are listed with their name.</p>
     </section>
 
     <!-- ============================== AFTER ============================== -->
@@ -225,8 +232,12 @@
         <li><strong>Public stats link</strong> (<code>/t/CODE/stats</code>): live standings,
           individual stats and box scores, no answer lines. <code>klaxonbuzz.com/CODE</code> goes
           there too.</li>
-        <li><strong>Tournament structure</strong>: phases (Prelims, Playoffs) and divisions, as in
-          YellowFruit.</li>
+        <li><strong>Tournament structure</strong> (Stats tab): phases (Prelims, Playoffs), then
+          <em>divisions</em> for the whole tournament (Varsity and JV: separate standings and individual
+          stats) and <em>brackets</em> within a phase (Prelims Bracket A, Playoffs Gold). Put teams in them
+          from the roster before anyone plays; <strong>Split by seed</strong> snakes the roster order across
+          the brackets. The stats pages then offer <strong>Show: All teams · Varsity · Bracket A…</strong>,
+          each the whole report for just those teams. The .yft export carries them as YellowFruit pools.</li>
         <li><strong>Download YellowFruit report (.zip)</strong>: stats as HTML pages.
           <strong>Download for YellowFruit</strong> (Packets tab): a <code>.yft</code> file plus
           the roster <code>.qbj</code>.</li>
@@ -310,7 +321,7 @@
           (<code>&lt;Author, Science - Biology&gt;</code>), with at least two different subcategories.
           Other packets are read in full. The Packets tab flags problems.</li>
         <li><strong>Upload the roster</strong> (Packets &amp; roster). Moderators choose teams from it.
-          With roster joining on, players pick their team when they join.</li>
+          Players pick their team and name from it when they join.</li>
         <li><strong>Make the rooms</strong> and line up moderators as above.</li>
       </ol>
 

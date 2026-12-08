@@ -220,6 +220,7 @@ async function startEditing() {
     $('#fmt-show-questions').checked = t.showQuestions === true;
     $('#fmt-question-lag').value = t.questionLag ?? 2;
     showLag();
+    $('#fmt-player-errata').checked = t.playerErrata === true;
     $('#fmt-buzz-points').checked = t.buzzPoints === true;
     $('#fmt-swiss').checked = f.swiss === true;
     $('#fmt-swiss-rounds').value = f.swissRounds ?? 5;
@@ -240,7 +241,8 @@ async function startEditing() {
     $('#t-def-withdraw').checked = d.allowWithdraw === true;
     $('#t-def-autoclear').checked = d.autoClear === true;
     $('#t-def-require-team').checked = d.requireTeam === true;
-    $('#t-def-roster-join').checked = d.rosterJoin === true;
+    // Always on in a tournament with a roster (see store.rosterJoinOn).
+    $('#t-def-roster-join').checked = true;
     $('#t-def-player-alerts').checked = d.playerAlerts !== false;
   }
   loadedScoring = scoringNow();
@@ -326,7 +328,8 @@ function teamSettings() {
     scoresheetCategories: $('#fmt-scoresheet-categories').checked,
     buzzPoints: $('#fmt-buzz-points').checked,
     showQuestions: $('#fmt-show-questions').checked,
-    questionLag: Number($('#fmt-question-lag').value)
+    questionLag: Number($('#fmt-question-lag').value),
+    playerErrata: $('#fmt-player-errata').checked
   };
 }
 

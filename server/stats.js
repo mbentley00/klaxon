@@ -4,8 +4,15 @@
 // shape the YellowFruit-style report generator (yellowfruit.js) can render.
 //
 // A tournament "structure" (optional, set by the director) groups rounds into
-// phases (Prelims/Playoffs/…) and teams into divisions/tiers within a phase.
-// Without one, everything is a single phase ("All Games").
+// phases (Prelims/Playoffs/…) and teams into groups of two kinds:
+//   * a division ({ phase: '' }): for the whole tournament, every phase (a
+//     Varsity and a JV field, DI and DII), with its own standings and
+//     individual stats;
+//   * a bracket ({ phase: 'Prelims' }): a pool within one phase (Bracket A,
+//     the Gold tier), with its own standings in that phase.
+// A phase's standings split by its brackets, or else by the divisions.
+// Without a structure, everything is a single phase ("All Games"). Each group
+// is also a "view": the whole report narrowed to its teams (viewStats).
 // ---------------------------------------------------------------------------
 
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
@@ -137,7 +144,7 @@ function aggregate(matches) {
     }
     r.tossups += tuh;
 
-    games.push({ round, tuh, live, teams: perTeam.map((pt) => ({ name: pt.teamName, total: pt.total, bonusPoints: pt.bonusPoints, players: pt.playerRows })) });
+    games.push({ round, gameIndex, tuh, live, teams: perTeam.map((pt) => ({ name: pt.teamName, total: pt.total, bonusPoints: pt.bonusPoints, players: pt.playerRows })) });
   }
 
   return { teams, players, rounds, games, answerValues };
@@ -203,15 +210,24 @@ function buildPhaseList(structure, allRounds) {
   return phases;
 }
 
-// Group a phase's teams into divisions/tiers per the structure.
+// The structure's groups: brackets of a phase, and divisions (no phase).
+const structureGroups = (structure) => (Array.isArray(structure?.divisions) ? structure.divisions : [])
+  .filter((d) => d && String(d.name || '').trim());
+export const isDivision = (d) => !String(d?.phase ?? '').trim();
+
+// Group a phase's teams into its brackets, or else the tournament's
+// divisions. kind: 'bracket' | 'division' | null (one table of everyone).
 function groupTeams(teamStats, phaseName, structure) {
-  const divisions = (Array.isArray(structure?.divisions) ? structure.divisions : []).filter((d) => String(d.phase) === String(phaseName));
+  const all = structureGroups(structure);
+  let divisions = all.filter((d) => String(d.phase) === String(phaseName));
+  let kind = 'bracket';
+  if (divisions.length === 0) { divisions = all.filter(isDivision); kind = 'division'; }
   if (divisions.length === 0) {
-    return [{ division: null, teams: teamStats }];
+    return [{ division: null, kind: null, teams: teamStats }];
   }
   const teamToDiv = new Map();
-  for (const d of divisions) for (const t of d.teams || []) teamToDiv.set(t, d.name);
-  const groups = divisions.map((d) => ({ division: d.name, teams: [] }));
+  for (const d of divisions) for (const t of d.teams || []) if (!teamToDiv.has(t)) teamToDiv.set(t, d.name);
+  const groups = divisions.map((d) => ({ division: d.name, kind, teams: [] }));
   const byName = new Map(groups.map((g) => [g.division, g]));
   const unassigned = [];
   for (const t of teamStats) {
@@ -219,8 +235,34 @@ function groupTeams(teamStats, phaseName, structure) {
     if (div != undefined && byName.has(div)) byName.get(div).teams.push(t);
     else unassigned.push(t);
   }
-  if (unassigned.length) groups.push({ division: 'Unassigned', teams: unassigned });
+  if (unassigned.length) groups.push({ division: 'Unassigned', kind, teams: unassigned });
   return groups.filter((g) => g.teams.length > 0);
+}
+
+// Every group as a view: { name, kind, phase, teams: Set }. A name used by
+// more than one row (the same bracket name in two phases) is one view.
+function viewList(structure) {
+  const byName = new Map();
+  for (const d of structureGroups(structure)) {
+    const name = String(d.name).trim();
+    let v = byName.get(name);
+    if (!v) { v = { name, kind: isDivision(d) ? 'division' : 'bracket', phase: isDivision(d) ? '' : String(d.phase), teams: new Set() }; byName.set(name, v); }
+    for (const t of d.teams || []) v.teams.add(String(t));
+  }
+  // Divisions first (the wider cut), then brackets, each in the order given.
+  return [...byName.values()].filter((v) => v.teams.size > 0)
+    .sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'division' ? -1 : 1));
+}
+
+// Round report rows (with stage/phase + color) from an aggregate.
+function roundRows(agg, roundToPhase, isPower) {
+  return sortRoundLabels(agg.rounds.keys()).map((r) => {
+    const row = agg.rounds.get(r);
+    const ph = roundToPhase.get(r);
+    let powers = 0;
+    for (const g of agg.games) if (g.round === r) for (const t of g.teams) for (const p of t.players) for (const [v, c] of p.ac) if (isPower(v)) powers += c;
+    return { ...row, powers, phase: ph?.name || '', color: ph?.color || null };
+  });
 }
 
 // Rows for the Live Games view: current score, question progress, elapsed time.
@@ -398,13 +440,7 @@ export function computeStats(allMatches, structure, describeRoom) {
   });
 
   // Round report rows (with stage/phase + color) and scoreboard grouping.
-  const rounds = sortRoundLabels(global.rounds.keys()).map((r) => {
-    const agg = global.rounds.get(r);
-    const ph = roundToPhase.get(r);
-    let powers = 0;
-    for (const g of global.games) if (g.round === r) for (const t of g.teams) for (const p of t.players) for (const [v, c] of p.ac) if (isPower(v)) powers += c;
-    return { ...agg, powers, phase: ph?.name || '', color: ph?.color || null };
-  });
+  const rounds = roundRows(global, roundToPhase, isPower);
 
   // Scoreboard: phases → rounds → games.
   const gamesByRound = new Map();
@@ -443,5 +479,40 @@ export function computeStats(allMatches, structure, describeRoom) {
     teamsGlobal: [...global.teams.values()],
     playersGlobal: [...global.players.values()],
     roundToPhase: (r) => roundToPhase.get(String(r)),
+    views: viewList(structure),
+    // The round report for games involving these teams (see viewStats).
+    roundsFor: (teamSet) => roundRows(aggregate(matches.filter((m) => {
+      const qbj = m?.qbj || m;
+      return (qbj?.match_teams || []).some((mt) => teamSet.has(mt?.team?.name || '?'));
+    })), roundToPhase, isPower),
+  };
+}
+
+// The report narrowed to one view (a division or a bracket): its teams'
+// standings, their players, the games they played, their rounds. Records are
+// the teams' own, so a bracket's standings read as in the full report.
+// Unknown name: null.
+export function viewStats(stats, name) {
+  const view = (stats.views || []).find((v) => v.name === name);
+  if (!view) return null;
+  const has = (team) => view.teams.has(team);
+  const phases = stats.phases.map((ph) => {
+    const own = ph.groups.filter((g) => g.division === view.name);
+    const groups = (own.length ? own : ph.groups.map((g) => ({ ...g, teams: g.teams.filter((t) => has(t.name)) })))
+      .filter((g) => g.teams.length > 0);
+    return { ...ph, groups, players: ph.players.filter((p) => has(p.team)) };
+  }).filter((ph) => ph.groups.length > 0);
+  const scoreboard = stats.scoreboard.map((ph) => ({
+    ...ph,
+    rounds: ph.rounds.map((r) => ({ ...r, games: r.games.filter((g) => g.teams.some((t) => has(t.name))) })).filter((r) => r.games.length > 0),
+  })).filter((ph) => ph.rounds.length > 0);
+  return {
+    ...stats,
+    view,
+    phases, scoreboard,
+    rounds: stats.roundsFor(view.teams),
+    teamsGlobal: stats.teamsGlobal.filter((t) => has(t.name)),
+    playersGlobal: stats.playersGlobal.filter((p) => has(p.team)),
+    liveGames: stats.liveGames.filter((g) => g.teams.some((t) => has(t.name))),
   };
 }

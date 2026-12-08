@@ -109,6 +109,7 @@
         <label class="select-label" for="fmt-question-lag">...and keep it this many questions behind the room</label>
         <input type="number" id="fmt-question-lag" value="2" min="0" max="20" style="width:5em" />
       </div>
+      <label class="toggle"><input type="checkbox" id="fmt-player-errata" /> Players can flag errata</label>
       <!-- Playtest mode is hidden for now (the checkbox stays, unticked, for new-tournament.js). -->
       <label class="toggle hidden"><input type="checkbox" id="fmt-playtest" /> Playtest: show answer lines after each
         cycle and collect feedback</label>
@@ -214,8 +215,9 @@
         <label class="toggle"><input type="checkbox" id="t-def-withdraw" /> Allow players to withdraw</label>
         <label class="toggle"><input type="checkbox" id="t-def-autoclear" /> Auto-clear buzzer 5s after a buzz</label>
         <label class="toggle"><input type="checkbox" id="t-def-require-team" /> Require team name to join</label>
-        <label class="toggle"><input type="checkbox" id="t-def-roster-join" checked /> Players pick their team and name
-          from the roster</label>
+        <label class="toggle" title="Always on once there's a roster: only its players play, and the moderator adds anyone else">
+          <input type="checkbox" id="t-def-roster-join" checked disabled /> Players pick their team and name
+          from the roster (always, once you've entered one)</label>
         <label class="toggle"><input type="checkbox" id="t-def-player-alerts" checked /> Let players alert the moderator that the buzzer isn't clear</label>
       </fieldset>
     </section>

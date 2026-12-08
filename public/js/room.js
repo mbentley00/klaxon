@@ -1,4 +1,5 @@
 import { ClockSync } from './clocksync.js';
+import { renderJoinRequests } from './join-requests.js';
 import { playerId, staffPlayerId, remember, recall, forget, api, readFileText, $, el } from './util.js';
 import { renderApiAccess } from './api-access.js';
 
@@ -168,6 +169,15 @@ socket.on('kicked', (info) => {
     msg.className = 'msg good';
     return;
   }
+  if (info?.reason === 'join_denied') {
+    // The moderator didn't add them: back to the roster, with a word why.
+    $('#stage').classList.add('hidden');
+    document.body.classList.remove('has-chat', 'has-sheet');
+    showGate('player');
+    $('#gate-msg').textContent = "The moderator didn't add you. Pick your name from the roster, or talk to them.";
+    $('#gate-msg').className = 'msg bad';
+    return;
+  }
   if (info?.reason === 'ended') {
     // Not a removal: the game is simply over. Say so where they are, and leave
     // the door shut — the room takes no more players.
@@ -203,6 +213,22 @@ function maybeAutoJoin() {
     return showGate('staff', staffRole);       // ask the reader for their name first
   }
   if (recall('joined:' + code)) return autoRejoin();
+  joinAsPicked();
+}
+
+// A room of a tournament this browser (or account) has already picked a
+// roster player in: join as them, with no gate to click through. Anyone else
+// gets the gate.
+async function joinAsPicked() {
+  try {
+    const info = await loadRoomInfo();
+    if (info.rosterJoin && info.roster?.teams?.length) {
+      const pick = await savedRosterPick(info);
+      if (pick && !pick.guest) {
+        return doJoin('player', pick.player, pick.team, { rosterTeam: pick.team, rosterPlayer: pick.player });
+      }
+    }
+  } catch { /* the gate, then */ }
   showGate('player');
 }
 
@@ -212,7 +238,7 @@ function maybeAutoJoin() {
 // show the picker rather than join under a typed name nobody can link.
 async function autoRejoin() {
   const role = recall('role:' + code) || 'player';
-  if (role !== 'player') return doJoin(role, recall('name'), recall('team'));
+  if (role !== 'player') return doJoin(role, recall('name'), recall('team'), role === 'pending' ? { guest: true } : undefined);
   const info = await loadRoomInfo();
   if (!(info.rosterJoin && info.roster?.teams?.length)) return doJoin('player', recall('name'), recall('team'));
   const pick = await savedRosterPick(info);
@@ -319,7 +345,8 @@ function renderRosterGate(info) {
       ? [el('optgroup', { label: 'Playing now' }, ...now.map(opt)),
         el('optgroup', { label: 'Playing later' }, ...later.map(opt))]
       : now.map(opt)),
-    el('option', { value: NOT_ON_ROSTER, textContent: "My team isn't listed" })
+    // A tournament room plays only its own teams.
+    ...(info.rosterRequired ? [] : [el('option', { value: NOT_ON_ROSTER, textContent: "My team isn't listed" })])
   );
   // Prefill: the pick saved for this tournament, else the last team typed.
   const remembered = gatePick?.team || recall('team');
@@ -356,9 +383,18 @@ function updateRosterGate() {
   $('#gate-name').classList.toggle('hidden', !custom);
   $('#gate-team').classList.toggle('hidden', teamSel.value !== NOT_ON_ROSTER);
   $('#gate-name').placeholder = 'Your name';
-  $('#gate-msg').textContent = custom
-    ? "You'll join as a guest. The director will be told."
-    : '';
+  // Only this note is ours to clear: a message already up (turned away, the
+  // game ended) stays until they choose something.
+  const msg = $('#gate-msg');
+  const note = roomInfo?.rosterRequired
+    ? 'The moderator will be asked to add you. You can buzz once they do.'
+    : "You'll join as a guest. The director will be told.";
+  if (custom) {
+    msg.textContent = note;
+    msg.className = 'msg';
+  } else if (msg.textContent === note) {
+    msg.textContent = '';
+  }
 }
 
 // What the gate should send: either a roster identity or a typed name.
@@ -429,6 +465,10 @@ function rememberRecentRoom() {
 
 // ---- join flow ----
 function doJoin(role, name, team, roster) {
+  // Waiting on the moderator: ask again as the same player (the server
+  // decides whether they're on the roster yet).
+  const pending = role === 'pending';
+  if (pending) { role = 'player'; roster = { ...(roster || {}), guest: true }; }
   socket.emit('join', {
     roomCode: code, playerId: isStaffRole(role) ? staffPlayerId() : playerId(), name, team, role,
     // A player who picked themselves out of the roster is linked on join.
@@ -453,6 +493,10 @@ function doJoin(role, name, team, roster) {
           ? 'This game is over. Ask the host for a new room.'
           : resp?.error === 'team_required'
             ? 'Enter a team name to join.'
+            : resp?.error === 'team_not_in_tournament'
+              ? 'Pick your team from the list.'
+            : resp?.error === 'name_required'
+              ? 'Enter your name so the moderator knows who you are.'
             : resp?.error === 'full_name_required'
               ? 'Enter a first and last name, 2+ letters each.'
               : resp?.error === 'room_full'
@@ -856,6 +900,7 @@ function applyState(s) {
   renderPlayers(s);
   renderMassinger(s);
   renderScoresheet(s);
+  renderErrata(s);
   renderProtests(s);
   renderAnswers(s);
   renderSession(s);
@@ -1930,7 +1975,33 @@ function say(text, ok = true) {
 // with their name filled in. Joining there makes the same member a player.
 function renderSpectator(s) {
   $('#spectator-banner').classList.toggle('hidden', state.role !== 'spectator' || !!s.ended);
+  const pending = state.role === 'pending' && !s.ended;
+  $('#pending-banner').classList.toggle('hidden', !pending);
+  if (pending) {
+    const me = (s.members || []).find((m) => m.id === state.me?.id);
+    $('#pending-text').textContent =
+      `Asked the moderator to add ${me?.name || state.me?.name || 'you'}${me?.team ? ` to ${me.team}` : ''}. You can buzz once they do.`;
+  }
 }
+// Waiting on the moderator, but they are on the roster after all.
+$('#pending-pick').addEventListener('click', () => {
+  forget('joined:' + code); forget('role:' + code);
+  state.role = null;
+  $('#stage').classList.add('hidden');
+  document.body.classList.remove('has-chat', 'has-sheet');
+  showGate('player');
+  $('#gate-msg').textContent = '';
+});
+// The moderator added them: they are that roster player from now on, here
+// and in every room of the tournament.
+socket.on('join_approved', (p) => {
+  if (!p?.player || !p?.team) return;
+  remember('name', p.player); remember('team', p.team);
+  const pick = { rosterTeam: p.team, rosterPlayer: p.player };
+  rememberRosterPick(pick);
+  doJoin('player', p.player, p.team, pick);
+  say(`You're in, as ${p.player} (${p.team}).`);
+});
 $('#spectator-join').addEventListener('click', () => {
   forget('joined:' + code); forget('role:' + code);
   state.role = null;   // a reconnect now waits for the gate instead of rejoining as a spectator
@@ -1940,8 +2011,180 @@ $('#spectator-join').addEventListener('click', () => {
   $('#gate-msg').textContent = '';
 });
 
+// --- a player's errata ---------------------------------------------------------
+// When the tournament lets players flag errata: one tap flags the question
+// being read, and the write-up waits for the round to end, in the moderator's
+// errata dialog (MODAQ's ErrataDialog, rebuilt here). Flags are kept in this
+// browser until they are written up and sent; what is sent is kept with the
+// tournament, under the player's name (see player_errata on the server).
+const ERRATA_KEY = 'errata:' + code;
+let errata = {};               // round -> [{ n, type, text, sent }]
+try { errata = JSON.parse(recall(ERRATA_KEY) || '{}') || {}; } catch { errata = {}; }
+let errataOpen = null;         // the entry in the dialog: { round, n, type }
+const errataAsked = new Set(); // rounds whose write-up has been offered
+let errataWasFinished = null;
+const saveErrataLocal = () => {
+  for (const r of Object.keys(errata)) if (!errata[r].length) delete errata[r];
+  remember(ERRATA_KEY, JSON.stringify(errata));
+};
+const errataName = (e) => `${e.type === 'bonus' ? 'Bonus' : 'Tossup'} ${e.n}`;
+const errataUnsent = () => Object.values(errata).flat().filter((e) => !e.sent).length;
+const errataFind = (round, n, type) => (errata[round] || []).find((e) => e.n === n && e.type === type);
+
+function renderErrata(s) {
+  const info = s.errata;
+  const me = (s.members || []).find((m) => m.id === state.me?.id);
+  const on = !!info && state.role === 'player' && !!me && !me.waiting;
+  const line = $('#errata-line');
+  if (!line) return;
+  const total = Object.values(errata).flat().length;
+  line.classList.toggle('hidden', !on && total === 0);
+  const flag = $('#errata-flag');
+  const can = on && !!info.round && info.q > 0 && !info.finished;
+  flag.classList.toggle('hidden', !can);
+  if (can) {
+    const type = info.bonus ? 'bonus' : 'tossup';
+    const has = !!errataFind(info.round, info.q, type);
+    flag.textContent = has ? `${errataName({ n: info.q, type })} flagged` : `Flag ${errataName({ n: info.q, type }).toLowerCase()}`;
+    flag.setAttribute('aria-pressed', String(has));
+    flag.title = has ? 'Unflag' : 'Write it up when the round ends';
+  }
+  const open = $('#errata-open');
+  open.classList.toggle('hidden', total === 0);
+  const unsent = errataUnsent();
+  open.textContent = unsent ? `Errata (${unsent} to send)` : 'Errata';
+  // The round just ended: the flags want writing up.
+  if (on && info.finished && errataWasFinished !== true && !errataAsked.has(info.round)
+      && (errata[info.round] || []).some((e) => !e.sent)) {
+    errataAsked.add(info.round);
+    openErrata(info.round);
+  }
+  if (on) errataWasFinished = info.finished;
+}
+
+$('#errata-flag')?.addEventListener('click', () => {
+  const info = state.snapshot?.errata;
+  if (!info?.round || !info.q) return;
+  const type = info.bonus ? 'bonus' : 'tossup';
+  const list = (errata[info.round] ||= []);
+  const at = list.findIndex((e) => e.n === info.q && e.type === type);
+  if (at < 0) list.push({ n: info.q, type, text: '', sent: false });
+  else if (!list[at].text) list.splice(at, 1);
+  else return openErrata(info.round, list[at]);
+  saveErrataLocal();
+  renderErrata(state.snapshot);
+});
+$('#errata-open')?.addEventListener('click', () => openErrata());
+
+// The dialog, on one entry: the first not yet sent (of `round`, when given).
+function openErrata(round, entry) {
+  const rounds = round ? [round] : Object.keys(errata);
+  let pick = entry ? { round, e: entry } : null;
+  for (const r of rounds) {
+    if (pick) break;
+    const e = (errata[r] || []).find((x) => !x.sent);
+    if (e) pick = { round: r, e };
+  }
+  if (!pick) {
+    const r = rounds.find((x) => errata[x]?.length);
+    if (!r) return;
+    pick = { round: r, e: errata[r][0] };
+  }
+  errataOpen = { round: pick.round, n: pick.e.n, type: pick.e.type };
+  const dialog = $('#errata-dialog');
+  $('#errata-title').textContent = `Errata for ${errataName(pick.e)}`;
+  $('#errata-text').value = pick.e.text || '';
+  $('#errata-msg').textContent = '';
+  $('#errata-remove').classList.toggle('hidden', !pick.e.sent);
+  // The answer line, once the room has finished the question (the server decides).
+  const answer = $('#errata-answer');
+  answer.classList.add('hidden');
+  const want = errataOpen;
+  socket.emit('errata_answer', { round: want.round, questionNumber: want.n, questionType: want.type }, (res) => {
+    if (errataOpen !== want || !res?.answer) return;
+    answer.textContent = `ANSWER: ${res.answer}`;
+    answer.classList.remove('hidden');
+  });
+  const others = (errata[pick.round] || []).filter((e) => e !== pick.e);
+  $('#errata-others').classList.toggle('hidden', others.length === 0);
+  const ul = $('#errata-list');
+  ul.innerHTML = '';
+  for (const e of others) {
+    const go = el('button', { type: 'button' });
+    go.append(el('strong', {}, errataName(e)), e.text ? `: ${e.text}` : ': not written yet');
+    go.onclick = () => openErrata(pick.round, e);
+    const del = el('button', { type: 'button', className: 'tiny ghost', title: `Remove the erratum for ${errataName(e)}`, ariaLabel: `Remove the erratum for ${errataName(e)}` }, '×');
+    del.onclick = () => { removeErratum(pick.round, e); openErrata(pick.round, errataFind(pick.round, want.n, want.type)); };
+    const li = el('li', {});
+    li.append(go, del);
+    ul.append(li);
+  }
+  if (!dialog.open) { if (typeof dialog.showModal === 'function') dialog.showModal(); else dialog.setAttribute('open', ''); }
+  $('#errata-text').focus();
+}
+
+// Everything written for a round, sent as one: the server keeps this player's
+// errata for the round as the latest set.
+function sendErrata(round, done) {
+  const list = errata[round] || [];
+  const entries = list.filter((e) => e.text).map((e) => ({ questionNumber: e.n, questionType: e.type, text: e.text }));
+  socket.emit('player_errata', { round, entries }, (res) => {
+    // Two saves in quick succession: the second goes a moment later.
+    if (res?.error === 'slow_down') return setTimeout(() => sendErrata(round, done), 600);
+    if (res?.ok) for (const e of list) if (e.text) e.sent = true;
+    saveErrataLocal();
+    if (state.snapshot) renderErrata(state.snapshot);
+    done?.(!!res?.ok);
+  });
+}
+function removeErratum(round, e) {
+  const list = errata[round] || [];
+  const at = list.indexOf(e);
+  if (at < 0) return;
+  list.splice(at, 1);
+  saveErrataLocal();
+  if (e.sent) sendErrata(round);
+  else if (state.snapshot) renderErrata(state.snapshot);
+}
+$('#errata-save')?.addEventListener('click', () => {
+  const open = errataOpen;
+  const e = open && errataFind(open.round, open.n, open.type);
+  if (!e) return $('#errata-dialog').close();
+  const text = $('#errata-text').value.trim();
+  // Blank text removes the erratum, as in MODAQ.
+  if (!text) { removeErratum(open.round, e); return nextErratum(open.round); }
+  e.text = text;
+  e.sent = false;
+  saveErrataLocal();
+  $('#errata-msg').textContent = '';
+  sendErrata(open.round, (ok) => {
+    if (!ok) { $('#errata-msg').textContent = 'Not sent. Try again.'; return; }
+    nextErratum(open.round);
+  });
+});
+function nextErratum(round) {
+  const e = (errata[round] || []).find((x) => !x.sent);
+  if (e) openErrata(round, e);
+  else { $('#errata-dialog').close(); say('Errata sent.'); }
+}
+$('#errata-remove')?.addEventListener('click', () => {
+  const open = errataOpen;
+  const e = open && errataFind(open.round, open.n, open.type);
+  if (e) removeErratum(open.round, e);
+  $('#errata-dialog').close();
+});
+$('#errata-cancel')?.addEventListener('click', () => $('#errata-dialog').close());
+// Flags not written up and sent are only in this browser.
+window.addEventListener('beforeunload', (ev) => {
+  if (!errataUnsent()) return;
+  ev.preventDefault();
+  ev.returnValue = '';
+});
+
 $('#leave-game')?.addEventListener('click', () => {
-  if (!confirm('Leave the game? Your score is kept.')) return;
+  const unsent = errataUnsent();
+  if (unsent && !confirm(`${unsent} errata not sent. Leave anyway?`)) return;
+  if (!unsent && !confirm('Leave the game? Your score is kept.')) return;
   socket.emit('leave_game', {}, (res) => {
     if (res?.error) say('Could not leave: ' + res.error, false);
   });
@@ -3100,6 +3343,12 @@ function renderPlayers(s) {
     alert.classList.add('hidden');
   }
   $('#remove-all').classList.toggle('hidden', !staff || players.length === 0);
+  if (staff) {
+    renderJoinRequests($('#join-requests'), s, (action, payload) =>
+      new Promise((resolve) => socket.emit('reader_action', { action, ...payload }, resolve)));
+  } else {
+    $('#join-requests').classList.add('hidden');
+  }
   const ul = $('#players-list');
   // Don't rebuild the list under an open seat picker — a buzz (or the "x min
   // ago" tick) would otherwise close the dropdown mid-choice. The next state
@@ -3281,6 +3530,14 @@ function renderBuzzer(s) {
     buzzer.disabled = !has;
     tone = has ? 'buzzed' : 'ready';        // red = there's a buzz to judge and reset
     setBuzzer(has ? 'RESET' : 'READY', has ? 'or press Space' : '');
+  } else if (state.role === 'player' && benchedSeat(s)) {
+    // Not in MODAQ's lineup for this game (see "seats" in server/store.js):
+    // the buzzer is off, and says which of the three reasons it is.
+    const text = SEAT_TEXT[benchedSeat(s)];
+    buzzer.disabled = true;
+    tone = 'ready';
+    setBuzzer(text[0], text[1]);
+    $('#buzz-feedback').textContent = '';
   } else if (state.role === 'player' && waitingMember(s)) {
     // Here for the next game: the buzzer is off until a New Game brings this
     // player's team in (the server ignores a press anyway).
@@ -3347,6 +3604,18 @@ function waitingMember(s) {
   const me = (s.members || []).find((m) => m.id === state.me?.id);
   return me?.waiting ? me : null;
 }
+
+// This player's seat, when it isn't in the game being read: 'joining' (the
+// moderator's page is putting them in), 'out' (sat out) or 'unplaced' (no team).
+function benchedSeat(s) {
+  const me = (s.members || []).find((m) => m.id === state.me?.id);
+  return me?.seat && me.seat !== 'playing' ? me.seat : null;
+}
+const SEAT_TEXT = {
+  joining: ['JOINING', ''],
+  out: ['SITTING OUT', 'Ask the moderator to put you in'],
+  unplaced: ['NO TEAM', 'Ask the moderator for a team']
+};
 
 function buzzerAction() {
   if (buzzer.disabled) return;

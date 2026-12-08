@@ -5,6 +5,7 @@
 // players' scoresheet, the room board, stats and standings work unchanged.
 import { staffPlayerId, recall, remember, api, $, el } from './util.js';
 import * as M from './scoresheet-model.js';
+import { renderJoinRequests } from './join-requests.js';
 
 const code = (location.pathname.split('/')[2] || '').toUpperCase();
 // After a restart or a stall every page reconnects at once, and each one
@@ -63,6 +64,7 @@ socket.on('connect', join);
 socket.on('disconnect', () => { joined = false; pill('Offline · reconnecting', 'bad'); });
 socket.on('state', (s) => {
   roomState = s;
+  renderJoinRequests($('#join-requests'), s, approveOrDeny);
   if (view === 'setup') markHere();
   if (view === 'game' && sheet) renderProtests();
 });
@@ -77,8 +79,8 @@ socket.on('tournament_changed', async () => {
 });
 // The other scorekeeper's device changed the game.
 socket.on('sheet_state', ({ sheet: next }) => {
-  // Mid-way through typing in a cell: apply it once that's done.
-  if (cellEditing && next) { pendingRemote = next; return; }
+  // A cell's editor is open: apply it once that's closed.
+  if (cellPop && next) { pendingRemote = next; return; }
   sheet = next || null;
   if (!sheet) return showSetup();
   if (sheet.final) return showReview(true);
@@ -179,6 +181,11 @@ $('#setup-round').onchange = onRound;
 
 function onRound() {
   const round = $('#setup-round').value;
+  // No rounds to pick from: the menu's only entry would be "Type the
+  // round…", so it steps aside for the text box.
+  const onlyOther = $('#setup-round').options.length === 1 && round === OTHER;
+  $('#setup-round').classList.toggle('hidden', onlyOther);
+  $('#setup-round-label').htmlFor = onlyOther ? 'setup-round-other' : 'setup-round';
   $('#setup-round-other').classList.toggle('hidden', round !== OTHER);
   const s = (setup.schedule || []).find((x) => x.round === round && x.teams?.length >= 2);
   const note = $('#setup-schedule');
@@ -342,35 +349,56 @@ function renderGame() {
     const isCur = i === ci && !(st.over && s.editing == null);
     const rec = isCur ? { buzzes: s.cur.buzzes, bonus: null } : done ? s.cycles[i] : null;
     const w = rec && !isCur ? M.winnerOf(rec) : null;
-    // A finished tossup's cells can be changed by hand: double-click one.
+    // A finished tossup's cells change in place: click one.
     const editable = done && !isCur;
     const cells = (ti) => s.teams[ti].players.map((p) => {
       const hit = rec?.buzzes.find((b) => b.t === ti && b.p === p);
       const bench = (done || isCur) && !M.lineupAt(s.teams[ti], i).includes(p);
       const cell = el('div', { className: `g-c ${hit ? vClass(hit.v) : ''}${bench && !hit ? ' bench' : ''}${editable ? ' can-edit' : ''}`, textContent: hit ? M.fmt(hit.v) : '' });
-      if (editable) cell.ondblclick = () => editCell(cell, { i, t: ti, p, kind: 'player' });
+      if (editable) {
+        cell.tabIndex = 0;
+        cell.setAttribute('role', 'button');
+        cell.title = `${p}, tossup ${label(s, i)}: click to change`;
+        cell.setAttribute('aria-label', `${p}, tossup ${label(s, i)}: ${hit ? M.fmt(hit.v) : 'nothing'}. Change`);
+        cell.onclick = () => openCellEditor(cell, { i, t: ti, p, kind: 'player' });
+        cell.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); cell.click(); } };
+      }
       return cell;
     });
     const bon = (ti) => {
       const mine = editable && w === ti && rec.bonus != null;
       const cell = el('div', { className: `g-c bon${mine ? ' can-edit' : ''}`, textContent: mine ? String(rec.bonus) : '' });
       if (mine) {
-        cell.title = `Parts: ${(M.cycleParts(s, rec) || []).map((g, k) => `${k + 1} ${g ? '✓' : '✗'}`).join('  ')} · double-click to change`;
-        cell.ondblclick = () => editCell(cell, { i, t: ti, kind: 'bonus' });
+        cell.tabIndex = 0;
+        cell.setAttribute('role', 'button');
+        cell.title = `Bonus on tossup ${label(s, i)}: ${(M.cycleParts(s, rec) || []).map((g, k) => `part ${k + 1} ${g ? '✓' : '✗'}`).join(', ')}. Click to change`;
+        cell.setAttribute('aria-label', `Bonus on tossup ${label(s, i)}: ${rec.bonus}. Change`);
+        cell.onclick = () => openCellEditor(cell, { i, t: ti, kind: 'bonus' });
+        cell.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); cell.click(); } };
       }
       return cell;
     };
     const tot = (ti, last) => el('div', { className: `g-c tot${last ? ' last' : ' sep'}`, textContent: done ? String(t.running[i][ti]) : '' });
-    const num = el('button', { type: 'button', className: 'g-num', disabled: !done || isCur || s.cur.buzzes.length > 0 || s.cur.phase !== 'tossup' },
-      label(s, i));
-    num.setAttribute('aria-label', done ? `Re-enter tossup ${label(s, i)}` : `Tossup ${label(s, i)}`);
-    if (done && !isCur && w == null) num.append(el('span', { className: 'dead', textContent: 'dead' }));
+    // A row's number: enter a finished tossup again, go back to the next one
+    // from a re-entry, or jump ahead to one not reached yet.
+    const entering = s.cur.buzzes.length > 0 || s.cur.phase !== 'tossup';
+    const back = s.editing != null && i === st.n;
+    const ahead = !done && !isCur && !back && s.editing == null && !entering && i < s.regulation && !M.pendingCheck(s);
+    const num = el('button', { type: 'button', className: 'g-num', disabled: !(editable || back || ahead) }, label(s, i));
+    const numTitle = editable ? `Enter tossup ${label(s, i)} again${entering && s.editing == null ? ` (tossup ${label(s, st.n)}, half entered, waits)` : ''}`
+      : back ? `Back to tossup ${label(s, i)}; tossup ${label(s, s.editing)} keeps its old entry`
+      : ahead ? `Skip to tossup ${label(s, i)}${i - st.n > 1 ? `: tossups ${label(s, st.n)}–${label(s, i - 1)} are marked skipped, to fill in later` : `: tossup ${label(s, st.n)} is marked skipped, to fill in later`}`
+      : isCur ? 'Being entered' : `Finish tossup ${label(s, ci)} first`;
+    num.title = numTitle;
+    num.setAttribute('aria-label', numTitle);
+    if (done && !isCur && rec.skipped) num.append(el('span', { className: 'flag skipped', textContent: 'skipped' }));
+    else if (done && !isCur && w == null) num.append(el('span', { className: 'dead', textContent: 'dead' }));
     const protested = (s.protests || []).filter((p) => p.cycle === i + 1);
     if (protested.length) {
       num.append(el('span', { className: 'flag', textContent: 'protest' }));
       num.title = protested.map((p) => `${p.team}: ${p.type === 'bonus' ? `bonus part ${p.part}, ` : ''}${p.reason}`).join('\n');
     }
-    num.onclick = () => changed(M.edit(sheet, i));
+    num.onclick = () => changed(editable ? M.edit(sheet, i) : back ? M.stopEditing(sheet) : M.skipTo(sheet, i));
     const numCell = el('div', { className: 'g-c' }, num);
     const cls = [i % 2 ? 'alt' : '', isCur ? (s.editing != null ? 'g-editing' : 'g-cur') : '', i === s.regulation - 1 ? 'g-reg-end' : ''].join(' ');
     rows.push(row(cls, ...cells(0), bon(0), tot(0), numCell, ...cells(1), bon(1), tot(1, true)));
@@ -388,6 +416,7 @@ function renderGame() {
 
   renderPad(st);
   renderProtests();
+  renderKeys();
 
   // The last few tossups, newest first.
   $('#recent').replaceChildren(...s.cycles.map((c, i) => {
@@ -398,11 +427,38 @@ function renderGame() {
   }).slice(-3).reverse());
 }
 
+// ---- keys ------------------------------------------------------------------
+// The first team's players on 1-6, the second's on Q-Y (the rows-by-team
+// layout MODAQ offers), in lineup order. A player's key picks them; then the
+// value: P power, G get, N neg (S superpower in 20/15/10). D dead, Backspace
+// undo. Bonus: 1-3 mark parts, Enter saves. Every button says its key on
+// hover, and "Keys" lists them all.
+const PLAYER_CODES = [['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6'], ['KeyQ', 'KeyW', 'KeyE', 'KeyR', 'KeyT', 'KeyY']];
+const codeLabel = (c) => c.replace(/^Digit|^Key/, '');
+function valueKeys(s) {
+  const sch = M.scheme(s);
+  const pos = [...sch.correct].sort((a, b) => b - a);
+  const letters = pos.length >= 3 ? ['S', 'P', 'G'] : pos.length === 2 ? ['P', 'G'] : ['G'];
+  const keys = pos.map((v, k) => ({ v, key: letters[k] }));
+  if (sch.neg < 0) keys.push({ v: sch.neg, key: 'N' });
+  return keys;
+}
+const keyOfValue = (s, v) => valueKeys(s).find((x) => x.v === v)?.key;
+let picked = null;   // { t, p }: a player key pressed, waiting for the value
+const playerKey = (s, ti, p) => {
+  const k = M.lineupAt(s.teams[ti], M.curIndex(s)).indexOf(p);
+  return k >= 0 && PLAYER_CODES[ti][k] ? codeLabel(PLAYER_CODES[ti][k]) : '';
+};
+
 function renderPad(st) {
   const s = sheet;
   const pad = $('#pad');
-  const btn = (text, onclick, cls = '') => el('button', { type: 'button', className: cls, textContent: text, onclick });
-  const undoBtn = (text = 'Undo') => btn(text, () => changed(M.undo(sheet)), 'ghost');
+  const btn = (text, onclick, cls = '', key = '') => {
+    const b = el('button', { type: 'button', className: cls, textContent: text, onclick });
+    if (key) { b.title = `Key: ${key}`; b.setAttribute('aria-keyshortcuts', key); }
+    return b;
+  };
+  const undoBtn = (text = 'Undo') => btn(text, () => changed(M.undo(sheet)), 'ghost', 'Backspace');
   pad.className = 'pad';
 
   if (M.pendingCheck(s)) {
@@ -411,7 +467,7 @@ function renderPad(st) {
       el('span', { className: 'pad-kicker', textContent: `Score check · after tossup ${st.n}` }),
       el('span', { className: 'pad-big', textContent: `${s.teams[0].name} ${st.scores[0]}, ${s.teams[1].name} ${st.scores[1]}` }),
       el('span', { textContent: 'Read the score to the room. Both teams agree?' }),
-      el('div', { className: 'row' }, btn('Both agree', () => changed(M.agree(sheet)), 'primary'), btn('Fix a tossup', () => changed(M.undo(sheet)))),
+      el('div', { className: 'row' }, btn('Both agree', () => changed(M.agree(sheet)), 'primary', 'Enter'), btn('Fix a tossup', () => changed(M.undo(sheet)), '', 'Backspace')),
     );
     return;
   }
@@ -420,7 +476,7 @@ function renderPad(st) {
     pad.replaceChildren(
       el('span', { className: 'pad-kicker', textContent: 'Game over' }),
       el('span', { className: 'pad-big', textContent: `${s.teams[0].name} ${st.scores[0]}, ${s.teams[1].name} ${st.scores[1]}` }),
-      el('div', { className: 'row' }, btn('Review and save', () => showReview(false), 'primary'), undoBtn('Undo the last tossup')),
+      el('div', { className: 'row' }, btn('Review and save', () => showReview(false), 'primary', 'Enter'), undoBtn('Undo the last tossup')),
     );
     return;
   }
@@ -438,7 +494,7 @@ function renderPad(st) {
       el('div', { className: 'pad-head' }, el('h2', { textContent: `Bonus · ${s.teams[right.t].name}` })),
       el('span', { className: 'hint', textContent: `${right.p} got tossup ${label(s, ci)} for ${M.fmt(right.v)}. Mark each part they got.` }),
       el('div', { className: 'bonus-parts' }, ...parts.map((got, k) => {
-        const b = el('button', { type: 'button', className: 'bonus-part' + (got ? ' got' : ''), onclick: () => changed(M.togglePart(sheet, k)) },
+        const b = el('button', { type: 'button', className: 'bonus-part' + (got ? ' got' : ''), title: `Key: ${k + 1}`, onclick: () => changed(M.togglePart(sheet, k)) },
           el('kbd', { textContent: String(k + 1) }),
           el('span', { className: 'bp-name', textContent: `${ord[k] || `Part ${k + 1}`} part` }),
           el('span', { className: 'bp-mark', textContent: got ? `✓ ${s.partValue}` : '✗ 0' }));
@@ -446,9 +502,9 @@ function renderPad(st) {
         return b;
       })),
       el('div', { className: 'pad-actions' },
-        btn(`Save bonus · ${total}`, () => changed(M.setBonus(sheet)), 'primary bonus-save'),
+        btn(`Save bonus · ${total}`, () => changed(M.setBonus(sheet)), 'primary bonus-save', 'Enter'),
         undoBtn('Undo the tossup')),
-      el('span', { className: 'hint', textContent: `Keys: ${parts.map((_, k) => k + 1).join(', ')} mark a part · Enter saves · 0 clears` }),
+      el('span', { className: 'hint', textContent: `Keys: ${parts.map((_, k) => k + 1).join(', ')} mark a part · Enter saves · 0 clears · Backspace undoes the tossup` }),
     );
     return;
   }
@@ -457,7 +513,10 @@ function renderPad(st) {
   const locked = M.lockedTeams(s);
   const negOk = M.negAllowed(s);
   const negged = s.cur.buzzes.filter((b) => b.v < 0);
-  const kids = [el('div', { className: 'pad-head' }, el('h2', { textContent: title }), el('span', { className: 'hint', textContent: 'Who buzzed?' }))];
+  if (picked && (locked.has(picked.t) || !M.lineupAt(s.teams[picked.t], ci).includes(picked.p))) picked = null;
+  const vk = valueKeys(s);
+  const kids = [el('div', { className: 'pad-head' }, el('h2', { textContent: title }),
+    el('span', { className: 'hint', textContent: picked ? `${picked.p}: ${vk.map((x) => `${x.key} ${M.fmt(x.v)}`).join(' · ')} · Esc` : 'Who buzzed?' }))];
   if (editing) kids.push(el('span', { className: 'hint', textContent: 'Enter it again from the start. Undo keeps it as it was.' }));
   if (negged.length) {
     const others = s.teams.map((x, i) => i).filter((i) => !locked.has(i)).map((i) => s.teams[i].name);
@@ -469,92 +528,193 @@ function renderPad(st) {
     const values = [...sch.correct, ...(sch.neg < 0 ? [sch.neg] : [])];
     kids.push(el('div', { className: 'pad-team' },
       el('h3', { textContent: team.name + (off ? ' · locked out' : '') }),
-      ...M.lineupAt(team, ci).map((p) => el('div', { className: 'pad-player' },
-        el('span', { className: 'who', textContent: p }),
-        ...values.map((v) => {
-          const b = btn(M.fmt(v), () => changed(M.buzz(sheet, ti, p, v)), vClass(v));
-          b.disabled = off || (v < 0 && !negOk);
-          b.setAttribute('aria-label', `${p} ${M.fmt(v)}`);
-          return b;
-        })))));
+      ...M.lineupAt(team, ci).map((p) => {
+        const pk = playerKey(s, ti, p);
+        const isPicked = picked && picked.t === ti && picked.p === p;
+        return el('div', { className: 'pad-player' + (isPicked ? ' picked' : '') },
+          pk ? el('kbd', { className: 'pk', textContent: pk, title: `Key ${pk} picks ${p}, then ${vk.map((x) => `${x.key} for ${M.fmt(x.v)}`).join(', ')}` }) : '',
+          el('span', { className: 'who', textContent: p }),
+          ...values.map((v) => {
+            const key = keyOfValue(s, v);
+            const b = btn(M.fmt(v), () => { picked = null; changed(M.buzz(sheet, ti, p, v)); }, vClass(v));
+            b.disabled = off || (v < 0 && !negOk);
+            b.setAttribute('aria-label', `${p} ${M.fmt(v)}`);
+            if (pk && key) { b.title = `Keys: ${pk} then ${key}`; b.setAttribute('aria-keyshortcuts', `${pk} ${key}`); }
+            return b;
+          }));
+      })));
   });
   kids.push(el('div', { className: 'pad-actions' },
-    btn('No one got it', () => changed(M.dead(sheet))),
+    btn('No one got it', () => changed(M.dead(sheet)), '', 'D'),
     undoBtn(editing && !s.cur.buzzes.length ? 'Cancel' : 'Undo'),
     el('span', { className: 'grow' }),
-    btn('Protest…', () => openProtest(), 'ghost protest-btn')));
+    btn('Protest…', () => openProtest(), 'ghost protest-btn', 'X')));
   pad.replaceChildren(...kids);
 }
 
-// Bonus keys: 1-3 mark a part, Enter saves, 0 clears. Only while a bonus is
-// being entered and nothing else (a text box, a dialog) has the keyboard.
+// The keys (see PLAYER_CODES). Only while nothing else (a text box, a
+// dialog, a cell's editor) has the keyboard.
 document.addEventListener('keydown', (e) => {
-  if (view !== 'game' || !sheet || sheet.cur.phase !== 'bonus') return;
-  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (view !== 'game' || !sheet || cellPop) return;
   if (e.target.closest?.('input, textarea, select, dialog')) return;
-  const k = Number(e.key);
-  if (e.key >= '1' && e.key <= '9' && k <= sheet.bonusParts) { e.preventDefault(); changed(M.togglePart(sheet, k - 1)); }
-  else if (e.key === '0') { e.preventDefault(); changed({ ...sheet, cur: { ...sheet.cur, parts: Array(sheet.bonusParts).fill(false) } }); }
-  else if (e.key === 'Enter') { e.preventDefault(); changed(M.setBonus(sheet)); }
+  const s = sheet;
+  const undoKey = e.key === 'Backspace' || ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.code === 'KeyZ');
+  if (e.altKey || ((e.ctrlKey || e.metaKey) && !undoKey)) return;
+  if (e.key === '?') { e.preventDefault(); toggleKeys(); return; }
+  const go = (next) => { e.preventDefault(); picked = null; changed(next); };
+  if (undoKey) return go(M.undo(s));
+  if (M.pendingCheck(s)) { if (e.key === 'Enter') go(M.agree(s)); return; }
+  const st = M.status(s);
+  if (st.over && s.editing == null && s.cur.phase === 'tossup' && !s.cur.buzzes.length) {
+    if (e.key === 'Enter') { e.preventDefault(); showReview(false); }
+    return;
+  }
+  if (s.cur.phase === 'bonus') {
+    const k = Number(e.key);
+    if (e.key >= '1' && e.key <= '9' && k <= s.bonusParts) go(M.togglePart(s, k - 1));
+    else if (e.key === '0') go({ ...s, cur: { ...s.cur, parts: Array(s.bonusParts).fill(false) } });
+    else if (e.key === 'Enter') go(M.setBonus(s));
+    return;
+  }
+  // A tossup: a player, then the value.
+  if (e.key === 'Escape' && picked) { e.preventDefault(); picked = null; renderGame(); return; }
+  if (e.code === 'KeyD' && !e.shiftKey) return go(M.dead(s));
+  if (e.code === 'KeyX' && !e.shiftKey) { e.preventDefault(); picked = null; openProtest(); return; }
+  if (picked) {
+    const hit = valueKeys(s).find((x) => `Key${x.key}` === e.code);
+    if (hit) {
+      const { t, p } = picked;
+      if (hit.v < 0 && !M.negAllowed(s)) { e.preventDefault(); pill('No neg: the other team has already negged', 'bad'); return; }
+      return go(M.buzz(s, t, p, hit.v));
+    }
+  }
+  for (const ti of [0, 1]) {
+    const k = PLAYER_CODES[ti].indexOf(e.code);
+    if (k < 0 || e.shiftKey) continue;
+    const p = M.lineupAt(s.teams[ti], M.curIndex(s))[k];
+    if (!p) return;
+    e.preventDefault();
+    if (M.lockedTeams(s).has(ti)) { pill(`${s.teams[ti].name} already buzzed on this tossup`, 'bad'); return; }
+    picked = { t: ti, p };
+    renderGame();
+    return;
+  }
 });
 
-// ---- editing a cell by hand (double-click) -------------------------------
-let cellEditing = false;
+// The list of keys, beside the pad.
+function toggleKeys(open) {
+  const d = $('#sheet-keys');
+  if (d) d.open = open ?? !d.open;
+}
+function renderKeys() {
+  const s = sheet;
+  const list = $('#sheet-keys-list');
+  if (!s || !list) return;
+  const ci = M.curIndex(s);
+  const row = (k, what) => el('li', {}, el('span', { className: 'k' }, ...k.split(' ').map((x) => el('kbd', { textContent: x }))), el('span', { textContent: what }));
+  const teamRow = (ti) => {
+    const ps = M.lineupAt(s.teams[ti], ci).slice(0, 6);
+    return row(ps.map((_, k) => codeLabel(PLAYER_CODES[ti][k])).join(' ') || '–', `${s.teams[ti].name}: picks a player, in lineup order`);
+  };
+  list.replaceChildren(
+    teamRow(0), teamRow(1),
+    ...valueKeys(s).map((x) => row(x.key, `then ${M.fmt(x.v)}`)),
+    row('D', 'No one got it'),
+    row('Backspace', 'Undo (also Ctrl+Z)'),
+    row('Esc', 'Drop the picked player'),
+    row('1 2 3', 'Bonus: mark a part'),
+    row('Enter', 'Save the bonus · agree to a score check'),
+    row('X', 'Protest'),
+    row('?', 'Show or hide this list'),
+  );
+}
+
+// ---- changing a finished cell (click it) ----------------------------------
+// A popover by the cell: a player's values as buttons (keys as on the pad),
+// or the bonus's parts as toggles. The sheet changes when one is chosen.
+let cellPop = null;
 let pendingRemote = null;
-function editCell(cell, { i, t, p, kind }) {
-  if (cellEditing) return;
-  cellEditing = true;
+function closeCellEditor({ refocus = true } = {}) {
+  if (!cellPop) return;
+  const { box, cell, onKey, onDown } = cellPop;
+  cellPop = null;
+  box.remove();
+  document.removeEventListener('keydown', onKey, true);
+  document.removeEventListener('pointerdown', onDown, true);
+  if (pendingRemote) { sheet = pendingRemote; pendingRemote = null; renderGame(); }
+  else if (refocus && cell.isConnected) cell.focus();
+}
+function openCellEditor(cell, { i, t, p, kind }) {
+  closeCellEditor({ refocus: false });
   const s = sheet;
   const c = s.cycles[i];
-  const cur = kind === 'bonus'
-    ? (M.cycleParts(s, c) || []).map((g) => (g ? '1' : '0')).join('')
-    : (() => { const b = c.buzzes.find((x) => x.t === t && x.p === p); return b ? String(b.v) : ''; })();
-  const input = el('input', { type: 'text', value: cur, className: 'cell-input', maxLength: 6 });
-  input.setAttribute('aria-label', kind === 'bonus' ? `Bonus on tossup ${label(s, i)}` : `${p} on tossup ${label(s, i)}`);
-  input.title = kind === 'bonus'
-    ? `Parts as 1s and 0s (101 = first and third), or a total (20). Empty for 0.`
-    : `${[...M.scheme(s).correct, ...(M.scheme(s).neg < 0 ? [M.scheme(s).neg] : [])].join(', ')}, or empty`;
-  cell.replaceChildren(input);
-  cell.classList.add('editing-cell');
-  input.focus();
-  input.select();
-  let done = false;
-  const finish = (save) => {
-    if (done) return;
-    done = true;
-    cellEditing = false;
-    if (save) {
-      const raw = input.value.trim().replace(/−/g, '-');
-      let next = null;
-      if (kind === 'bonus') {
-        const n = s.bonusParts;
-        if (raw === '') next = M.setBonusCell(sheet, i, 0);
-        // As many 1s and 0s as there are parts (never a valid total): parts.
-        else if (n > 2 && new RegExp(`^[01]{${n}}$`).test(raw)) next = M.setBonusCell(sheet, i, [...raw].map((d) => d === '1'));
-        else if (/^\d+$/.test(raw) && Number(raw) % s.partValue === 0 && Number(raw) <= n * s.partValue) next = M.setBonusCell(sheet, i, Number(raw));
-      } else {
-        const allowed = [...M.scheme(s).correct, ...(M.scheme(s).neg < 0 ? [M.scheme(s).neg] : [])];
-        if (raw === '') next = M.setCell(sheet, i, t, p, null);
-        else if (/^-?\d+$/.test(raw) && allowed.includes(Number(raw))) next = M.setCell(sheet, i, t, p, Number(raw));
-      }
-      if (!next) {
-        pill(`Not a valid entry: "${input.value}"`, 'bad');
-        done = false; cellEditing = true;
-        input.classList.add('invalid');
-        input.focus();
-        return;
-      }
-      pendingRemote = null;
-      return changed(next);
+  const box = el('div', { className: 'cell-pop', role: 'dialog' });
+  const btn = (text, onclick, cls = '', key = '') => {
+    const b = el('button', { type: 'button', className: cls, onclick }, text, key ? el('kbd', { textContent: key }) : '');
+    if (key) b.title = `Key: ${key}`;
+    return b;
+  };
+  const apply = (next) => { pendingRemote = null; closeCellEditor({ refocus: false }); if (next && next !== sheet) changed(next); };
+  let keys = {};
+  if (kind === 'player') {
+    const mine = c.buzzes.find((x) => x.t === t && x.p === p);
+    const other = c.buzzes.find((x) => x.v > 0 && !(x.t === t && x.p === p));
+    box.setAttribute('aria-label', `${p} on tossup ${label(s, i)}`);
+    box.append(el('div', { className: 'cp-head' }, el('strong', { textContent: p }), el('span', { textContent: ` · tossup ${label(s, i)}` })));
+    const row = el('div', { className: 'cp-row' });
+    for (const { v, key } of valueKeys(s)) {
+      const b = btn(M.fmt(v), () => apply(M.setCell(sheet, i, t, p, v)), `cp-val ${vClass(v)}${mine?.v === v ? ' on' : ''}`, key);
+      if (mine?.v === v) b.setAttribute('aria-pressed', 'true');
+      row.append(b);
+      keys[`Key${key}`] = () => b.click();
     }
-    if (pendingRemote) { const n = pendingRemote; pendingRemote = null; sheet = n; }
-    renderGame();
+    const clear = btn('Nothing', () => apply(M.setCell(sheet, i, t, p, null)), `cp-val${!mine ? ' on' : ''}`, 'Del');
+    row.append(clear);
+    keys.Delete = keys.Backspace = keys.Digit0 = () => clear.click();
+    box.append(row);
+    if (other) box.append(el('p', { className: 'cp-note', textContent: `${other.p} has the right answer now; a right answer here takes it over (and its bonus starts over).` }));
+  } else {
+    let parts = [...(M.cycleParts(s, c) || Array(s.bonusParts).fill(false))];
+    const team = s.teams[t].name;
+    box.setAttribute('aria-label', `Bonus on tossup ${label(s, i)}`);
+    const total = el('span', { className: 'cp-total' });
+    box.append(el('div', { className: 'cp-head' }, el('strong', { textContent: `Bonus · ${team}` }), el('span', { textContent: ` · tossup ${label(s, i)}` })));
+    const row = el('div', { className: 'cp-row' });
+    const paint = () => {
+      row.replaceChildren(...parts.map((got, k) => {
+        const b = btn(`${k + 1} ${got ? '✓' : '✗'}`, () => { parts[k] = !parts[k]; paint(); }, `cp-part${got ? ' got' : ''}`);
+        b.title = `Part ${k + 1}: key ${k + 1}`;
+        b.setAttribute('aria-pressed', String(got));
+        return b;
+      }));
+      total.textContent = `${M.partsTotal(s, parts)} points`;
+    };
+    paint();
+    for (let k = 0; k < s.bonusParts; k++) keys[`Digit${k + 1}`] = () => { parts[k] = !parts[k]; paint(); };
+    const save = btn('Save', () => apply(M.setBonusCell(sheet, i, parts)), 'primary', 'Enter');
+    keys.Enter = () => save.click();
+    box.append(row, el('div', { className: 'cp-foot' }, total, save, btn('Cancel', () => closeCellEditor(), 'ghost', 'Esc')));
+  }
+  document.body.append(box);
+  // Under the cell, kept on screen.
+  const r = cell.getBoundingClientRect();
+  const w = box.offsetWidth, h = box.offsetHeight;
+  let left = Math.min(Math.max(8, r.left + r.width / 2 - w / 2), window.innerWidth - w - 8);
+  let top = r.bottom + 6;
+  if (top + h > window.innerHeight - 8) top = Math.max(8, r.top - h - 6);
+  box.style.left = `${left + window.scrollX}px`;
+  box.style.top = `${top + window.scrollY}px`;
+  const onKey = (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeCellEditor(); return; }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const f = keys[e.code] || keys[e.key];
+    if (f) { e.preventDefault(); e.stopPropagation(); f(); }
   };
-  input.onkeydown = (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); finish(true); }
-    else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
-  };
-  input.onblur = () => finish(true);
+  const onDown = (e) => { if (!box.contains(e.target)) closeCellEditor({ refocus: false }); };
+  document.addEventListener('keydown', onKey, true);
+  document.addEventListener('pointerdown', onDown, true);
+  cellPop = { box, cell, onKey, onDown };
+  (box.querySelector('.on, .cp-part, button') || box).focus();
 }
 
 // ---- protests ------------------------------------------------------------
@@ -611,6 +771,23 @@ function renderProtests() {
       el('span', { textContent: `${p.team} · ${p.type === 'bonus' ? `bonus part ${p.part} on ` : ''}tossup ${label(s, p.cycle - 1)} · ${p.reason}` }),
       el('button', { type: 'button', className: 'ghost tiny', textContent: 'Remove', onclick: () => changed(M.removeProtest(sheet, k)) }))),
   );
+}
+
+// ---- people asking to join off the roster -------------------------------
+// Added by the moderator: on the roster, and in this game's lineup from the
+// first tossup (they were nearly always playing all along; Change lineup moves
+// their start).
+function approveOrDeny(action, payload) {
+  return new Promise((resolve) => socket.emit('reader_action', { action, ...payload }, (r) => {
+    if (r?.ok && action === 'approve_join' && sheet) {
+      const t = sheet.teams.findIndex((x) => x.name === r.team);
+      if (t >= 0) {
+        changed(M.enterFromStart(sheet, t, r.player));
+        socket.emit('reader_action', { action: 'set_modaq_teams', teams: sheet.teams.map((x) => ({ name: x.name, players: x.players })) });
+      }
+    }
+    resolve(r);
+  }));
 }
 
 // ---- lineups -------------------------------------------------------------

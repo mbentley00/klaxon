@@ -8,10 +8,12 @@
 //   v: 1, round: '5', scheme: '15/10/-5', hasBonuses: true, regulation: 20,
 //   bonusParts: 3, partValue: 10,
 //   teams: [{ name, players: [name…], lineups: [{ from: 0, players: [name…] }] }],
-//   cycles: [{ buzzes: [{ t: 0, p: 'Name', v: 15 }], bonus: 20 | null, parts: [true, true, false] }],
+//   cycles: [{ buzzes: [{ t: 0, p: 'Name', v: 15 }], bonus: 20 | null, parts: [true, true, false],
+//              skipped: true }],    // passed over by jumping ahead: dead until filled in
 //   cur: { buzzes: [], phase: 'tossup' | 'bonus', parts: [false, false, false] },  // the tossup being scored
 //   protests: [{ cycle: 3, type: 'tossup' | 'bonus', team: 'Name', part: 2, reason: '...' }],
 //   editing: null | index,   // a past tossup being re-entered
+//   held: null | cur,        // the next tossup's half-done entry, set aside while re-entering one
 //   checks: { '10': true },  // score checks both teams agreed to
 //   final: false             // saved as the final result
 // }
@@ -122,9 +124,16 @@ function commit(s, row) {
   if (out.editing != null) out.cycles[out.editing] = row;
   else out.cycles.push(row);
   out.editing = null;
-  out.cur = { buzzes: [], phase: 'tossup' };
+  out.cur = resume(out);
   return out;
 }
+// Back to the next tossup: its half-done entry if one was set aside.
+function resume(out) {
+  const held = out.held;
+  delete out.held;
+  return held || { buzzes: [], phase: 'tossup' };
+}
+const entering = (cur) => cur.buzzes.length > 0 || cur.phase !== 'tossup';
 
 export function buzz(s, t, p, v) {
   if (lockedTeams(s).has(t) || s.cur.phase !== 'tossup') return s;
@@ -179,7 +188,12 @@ export function undo(s) {
     return out;
   }
   if (out.cur.buzzes.length) { out.cur.buzzes.pop(); return out; }
-  if (out.editing != null) { out.editing = null; return out; }
+  if (out.editing != null) { out.editing = null; out.cur = resume(out); return out; }
+  // A jump ahead comes back in one step: every tossup it passed over.
+  if (out.cycles.at(-1)?.skipped) {
+    while (out.cycles.at(-1)?.skipped) { out.cycles.pop(); delete out.checks[out.cycles.length + 1]; }
+    return out;
+  }
   const last = out.cycles.pop();
   if (!last) return s;
   delete out.checks[out.cycles.length + 1];
@@ -188,11 +202,37 @@ export function undo(s) {
 }
 
 // Re-enter a past tossup from scratch (the old entry stays until the new one
-// is complete; Undo leaves it as it was).
+// is complete; Undo leaves it as it was). Any time: a half-entered next
+// tossup is set aside and comes back when this one is done. Moving from one
+// re-entry to another drops the first, unfinished, which keeps its old entry.
 export function edit(s, i) {
-  if (i < 0 || i >= s.cycles.length || s.cur.buzzes.length || s.cur.phase !== 'tossup') return s;
+  if (i < 0 || i >= s.cycles.length || i === s.editing) return s;
   const out = clone(s);
+  if (out.editing == null && entering(out.cur)) out.held = out.cur;
   out.editing = i;
+  out.cur = { buzzes: [], phase: 'tossup' };
+  return out;
+}
+
+// Leave a re-entry unfinished: that tossup keeps its old entry, and the
+// next tossup's set-aside entry comes back.
+export function stopEditing(s) {
+  if (s.editing == null) return s;
+  const out = clone(s);
+  out.editing = null;
+  out.cur = resume(out);
+  return out;
+}
+
+// Jump ahead to tossup i (0-based, a regulation tossup not reached yet): the
+// ones between are recorded as dead and marked skipped, to fill in later
+// (click the row, or a cell). Only from a clean slate: not while a tossup is
+// being entered or re-entered.
+export function skipTo(s, i) {
+  const n = s.cycles.length;
+  if (i <= n || i >= s.regulation || s.editing != null || entering(s.cur)) return s;
+  const out = clone(s);
+  for (let k = n; k < i; k++) out.cycles.push({ buzzes: [], bonus: null, skipped: true });
   return out;
 }
 
@@ -214,6 +254,19 @@ export function setLineup(s, t, players) {
   if (JSON.stringify(before) !== JSON.stringify(players) || team.lineups.length === 0) {
     team.lineups.push({ from, players: [...players] });
   }
+  return out;
+}
+
+// A player who was playing all along but wasn't in the lineup (the moderator
+// just added them to the roster): in every lineup of their team, from the
+// first tossup on. Nothing scored changes.
+export function enterFromStart(s, t, player) {
+  const out = clone(s);
+  const team = out.teams[t];
+  if (!team || !player) return out;
+  if (!team.players.includes(player)) team.players.push(player);
+  if (!team.lineups.length) team.lineups.push({ from: 0, players: [] });
+  for (const l of team.lineups) if (!l.players.includes(player)) l.players.push(player);
   return out;
 }
 
@@ -290,6 +343,7 @@ export function setCell(s, i, t, p, v) {
   }
   buzzes.sort((a, b) => (a.v > 0) - (b.v > 0));
   c.buzzes = buzzes;
+  delete c.skipped;
   const after = winnerOf(c);
   if (after == null) { c.bonus = null; delete c.parts; }
   else if (after !== before || c.bonus == null) {

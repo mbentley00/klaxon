@@ -78,6 +78,10 @@
          which team you're on for it (see renderNextPacket). -->
     <div id="next-banner" class="next-banner hidden" role="status"></div>
     <!-- A spectator can become a player at any time. -->
+    <div id="pending-banner" class="spectator-banner pending-banner hidden" role="status">
+      <span id="pending-text">Waiting for the moderator to add you.</span>
+      <button id="pending-pick" class="tiny" type="button">I'm on the roster</button>
+    </div>
     <div id="spectator-banner" class="spectator-banner hidden" role="status">
       <span>You're watching.</span>
       <button id="spectator-join" class="tiny" type="button">Join as a player</button>
@@ -170,6 +174,12 @@
           <span id="buzzer-sub" class="bz-sub"></span>
         </button>
         <div id="buzz-feedback" class="feedback"></div>
+        <!-- Flag the question being read for errata, when the tournament lets
+             players (see renderErrata). The write-up comes when the round ends. -->
+        <div id="errata-line" class="errata-line hidden">
+          <button id="errata-flag" class="tiny ghost"></button>
+          <button id="errata-open" class="tiny ghost hidden"></button>
+        </div>
         <!-- Your team, and a way to change it: a practice evening reshuffles
              sides between packets (see renderMyTeam / store.setOwnTeam). Not
              in tournaments, shootouts or roster-join rooms. -->
@@ -347,6 +357,7 @@
       <h3>Players <span id="player-count" class="muted-count"></span>
         <button id="remove-all" class="tiny ghost hidden">Remove all</button></h3>
       <div id="offline-alert" class="offline-alert hidden" role="status" aria-live="polite"></div>
+      <div id="join-requests" class="join-requests hidden" aria-live="polite"></div>
       <ul id="players-list" class="players"></ul>
     </section>
 
@@ -451,6 +462,28 @@
     <div id="sheet-scores" class="sheet-scores"></div>
     <div class="sheet-scroll">
       <table id="sheet-grid" class="sheet-grid"></table>
+    </div>
+  </dialog>
+
+  <!-- A player's erratum for one question: MODAQ's errata dialog (the
+       moderator's), for the questions this player flagged. -->
+  <dialog id="errata-dialog" class="sheet-dialog errata-dialog" aria-labelledby="errata-title">
+    <div class="sheet-head"><h3 id="errata-title">Errata</h3></div>
+    <div class="errata-body">
+      <div id="errata-answer" class="errata-answer hidden"></div>
+      <label for="errata-text">What was wrong with this question?</label>
+      <textarea id="errata-text" rows="4" maxlength="2000"
+        placeholder="e.g. The answer line should also accept &quot;hertz&quot;."></textarea>
+      <div id="errata-others" class="hidden">
+        <strong>Other errata in this packet</strong>
+        <ul id="errata-list" class="errata-list"></ul>
+      </div>
+      <p id="errata-msg" class="hint" role="status"></p>
+    </div>
+    <div class="errata-foot">
+      <button id="errata-save" class="primary">Save</button>
+      <button id="errata-remove" class="ghost">Remove</button>
+      <button id="errata-cancel" class="ghost">Cancel</button>
     </div>
   </dialog>
 

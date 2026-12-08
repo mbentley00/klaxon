@@ -489,9 +489,14 @@ function initLinks(t) {
   };
 }
 
-// --- Tournament structure editor (phases + divisions), director only -------
+// --- Tournament structure editor: phases, divisions, brackets (director only)
+// A grouping is one way of splitting the teams: tournament-wide divisions
+// (scope '') or one phase's brackets (scope = the phase's name). Each team
+// sits in at most one group of each grouping, picked in a table: a team per
+// row, a grouping per column. Saved as the structure's divisions rows
+// ({ phase, name, teams }), the shape stats.js and the .yft export read.
 let knownTeams = [];
-let divisionRows = []; // [{ phase, name, teams:[] }]
+let groupings = []; // [{ scope, names: [..], assign: Map(team -> name) }]
 
 function initStructure() {
   const panel = $('#structure-panel');
@@ -499,8 +504,13 @@ function initStructure() {
   if (!directorToken) { panel.classList.add('hidden'); return; }
 
   refreshStructure();
-  $('#div-add').onclick = () => { divisionRows.push({ phase: '', name: '', teams: [] }); renderDivisions(); };
-  $('#phases-text').addEventListener('input', updatePhaseDatalist);
+  $('#div-add').onclick = () => addGrouping('');
+  $('#bracket-add').onclick = () => {
+    const free = parsePhasesText().map((p) => p.name).find((n) => !groupings.some((g) => g.scope === n));
+    if (!free) { smsg('Write the phases first (Prelims: 1, 2, 3…). Brackets belong to a phase.', false); return; }
+    addGrouping(free);
+  };
+  $('#phases-text').addEventListener('input', renderGroupings);
   $('#structure-save').onclick = saveStructure;
 }
 
@@ -512,9 +522,18 @@ async function refreshStructure() {
     knownTeams = teams || [];
     const phases = structure?.phases || [];
     $('#phases-text').value = phases.map((p) => `${p.name}: ${(p.rounds || []).join(', ')}`).join('\n');
-    divisionRows = (structure?.divisions || []).map((d) => ({ phase: d.phase || '', name: d.name || '', teams: d.teams || [] }));
-    updatePhaseDatalist();
-    renderDivisions();
+    groupings = [];
+    for (const d of structure?.divisions || []) {
+      const scope = String(d.phase || '').trim();
+      let g = groupings.find((x) => x.scope === scope);
+      if (!g) { g = { scope, names: [], assign: new Map() }; groupings.push(g); }
+      if (!g.names.includes(d.name)) g.names.push(d.name);
+      for (const t of d.teams || []) {
+        if (!g.assign.has(t)) g.assign.set(t, d.name);
+        if (!knownTeams.includes(t)) knownTeams.push(t);
+      }
+    }
+    renderGroupings();
   } catch { /* ignore */ }
 }
 
@@ -528,50 +547,102 @@ function parsePhasesText() {
   }).filter(Boolean);
 }
 
-function updatePhaseDatalist() {
-  const dl = $('#phase-names');
-  if (!dl) return;
-  dl.innerHTML = '';
-  for (const p of parsePhasesText()) dl.append(el('option', { value: p.name }));
+function addGrouping(scope) {
+  if (groupings.some((g) => g.scope === scope)) { smsg(scope ? `${scope} already has brackets.` : 'There are divisions already: add names to them.', false); return; }
+  const names = scope ? ['Bracket A', 'Bracket B'] : ['Varsity', 'JV'];
+  groupings.push({ scope, names, assign: new Map() });
+  renderGroupings();
 }
 
-function renderDivisions() {
-  $('#div-count').textContent = divisionRows.length ? `(${divisionRows.length})` : '';
-  const wrap = $('#div-rows');
-  wrap.innerHTML = '';
-  divisionRows.forEach((row, idx) => {
-    const box = el('div', { className: 'modaq-block' });
-    const line = el('div', { className: 'sound-row' });
-    const phase = el('input', { placeholder: 'Phase', value: row.phase, list: 'phase-names' });
-    phase.style.maxWidth = '140px';
-    phase.oninput = (e) => { row.phase = e.target.value; };
-    const name = el('input', { placeholder: 'Division / tier name', value: row.name });
-    name.oninput = (e) => { row.name = e.target.value; };
-    const remove = el('button', { className: 'tiny ghost' }, 'Remove');
-    remove.onclick = () => { divisionRows.splice(idx, 1); renderDivisions(); };
-    line.append(phase, name, remove);
-    box.append(line);
-    // Team multiselect from known teams.
-    const sel = el('select', { multiple: true, size: Math.min(6, Math.max(3, knownTeams.length)) });
-    sel.style.width = '100%';
-    for (const t of knownTeams) {
-      const opt = el('option', { value: t }, t);
-      if (row.teams.includes(t)) opt.selected = true;
-      sel.append(opt);
-    }
-    sel.onchange = () => { row.teams = [...sel.selectedOptions].map((o) => o.value); };
-    box.append(el('p', { className: 'hint' }, knownTeams.length ? 'Ctrl/Cmd-click to pick teams:' : 'No teams have played yet.'));
-    box.append(sel);
-    wrap.append(box);
+const scopeLabel = (scope) => (scope ? `${scope} brackets` : 'Divisions (whole tournament)');
+const splitNames = (text) => [...new Set(text.split(',').map((x) => x.trim().replace(/\s+/g, ' ').slice(0, 60)).filter(Boolean))];
+
+// Snake the teams (in roster order: seeds) into the grouping's groups:
+// A B C C B A A B C…, so each bracket gets a fair share of the seeds.
+function snake(g) {
+  const n = g.names.length;
+  if (!n) return;
+  g.assign = new Map();
+  knownTeams.forEach((t, i) => {
+    const round = Math.floor(i / n), k = i % n;
+    g.assign.set(t, g.names[round % 2 ? n - 1 - k : k]);
   });
 }
 
+function renderGroupings() {
+  const phaseNames = parsePhasesText().map((p) => p.name);
+  $('#div-count').textContent = groupings.length ? `(${groupings.length})` : '';
+  const wrap = $('#div-rows');
+  wrap.replaceChildren(...groupings.map((g, gi) => {
+    const box = el('div', { className: 'modaq-block grouping' });
+    const scope = el('select', { className: 'grouping-scope' });
+    scope.setAttribute('aria-label', 'Applies to');
+    const scopes = ['', ...phaseNames];
+    if (!scopes.includes(g.scope)) scopes.push(g.scope);
+    for (const sc of scopes) {
+      const taken = sc !== g.scope && groupings.some((x) => x.scope === sc);
+      scope.append(el('option', { value: sc, textContent: sc ? `${sc}: brackets in this phase` : 'Divisions: the whole tournament', disabled: taken }));
+    }
+    scope.value = g.scope;
+    scope.onchange = () => { g.scope = scope.value; renderGroupings(); };
+    const names = el('input', { className: 'grouping-names', value: g.names.join(', '), placeholder: g.scope ? 'Bracket A, Bracket B, Bracket C' : 'Varsity, JV' });
+    names.setAttribute('aria-label', `${scopeLabel(g.scope)}: names, separated by commas`);
+    names.onchange = () => {
+      g.names = splitNames(names.value);
+      for (const [t, n] of g.assign) if (!g.names.includes(n)) g.assign.delete(t);
+      renderGroupings();
+    };
+    const seed = el('button', { type: 'button', className: 'tiny ghost', textContent: 'Split by seed' });
+    seed.title = 'Snake the teams, in roster order, across these groups: A B C C B A…';
+    seed.onclick = () => { snake(g); renderGroupings(); };
+    const remove = el('button', { type: 'button', className: 'tiny ghost', textContent: 'Remove' });
+    remove.onclick = () => { groupings.splice(gi, 1); renderGroupings(); };
+    const counts = g.names.map((n) => `${n} ${[...g.assign.values()].filter((x) => x === n).length}`).join(' · ');
+    box.append(
+      el('div', { className: 'sound-row grouping-head' }, scope, remove),
+      el('label', { className: 'select-label' }, 'Names, separated by commas'),
+      el('div', { className: 'sound-row' }, names, seed),
+      el('p', { className: 'hint' }, g.scope
+        ? `Brackets: pools within ${g.scope}. Standings for ${g.scope} split by them.`
+        : 'Divisions run the whole tournament: their own standings and individual stats in every phase.'),
+      el('p', { className: 'hint grouping-counts' }, counts));
+    return box;
+  }));
+
+  // The table: a team per row, a grouping per column.
+  const table = $('#div-table');
+  if (!groupings.length) { table.replaceChildren(); table.classList.add('hidden'); return; }
+  table.classList.remove('hidden');
+  if (!knownTeams.length) {
+    table.replaceChildren(el('p', { className: 'hint' }, 'No teams yet. Add the roster (Teams tab) to put teams in groups before they play.'));
+    return;
+  }
+  const head = el('tr', {}, el('th', { textContent: 'Team' }), ...groupings.map((g) => el('th', { textContent: scopeLabel(g.scope) })));
+  const rows = knownTeams.map((t) => el('tr', {}, el('td', { textContent: t }), ...groupings.map((g) => {
+    const sel = el('select', {}, el('option', { value: '', textContent: '—' }), ...g.names.map((n) => el('option', { value: n, textContent: n })));
+    sel.setAttribute('aria-label', `${t}: ${scopeLabel(g.scope)}`);
+    sel.value = g.assign.get(t) || '';
+    sel.onchange = () => {
+      if (sel.value) g.assign.set(t, sel.value); else g.assign.delete(t);
+      renderGroupings();
+    };
+    return el('td', {}, sel);
+  })));
+  table.replaceChildren(el('table', { className: 'grouping-table' }, el('thead', {}, head), el('tbody', {}, ...rows)));
+}
+
 async function saveStructure() {
-  const structure = { phases: parsePhasesText(), divisions: divisionRows.filter((d) => d.name.trim()) };
+  const phases = parsePhasesText();
+  const phaseNames = phases.map((p) => p.name);
+  const lost = groupings.filter((g) => g.scope && !phaseNames.includes(g.scope));
+  if (lost.length) { smsg(`No phase called ${lost.map((g) => `“${g.scope}”`).join(', ')}: add it under Phases, or pick another for its brackets.`, false); return; }
+  const divisions = groupings.flatMap((g) => g.names.map((name) => ({
+    phase: g.scope, name, teams: knownTeams.filter((t) => g.assign.get(t) === name),
+  })));
   try {
-    await api('PUT', `/api/tournaments/${code}/structure`, { directorToken, structure });
-    smsg('Structure saved.');
-  } catch (e) { smsg('Could not save structure: ' + e.message, false); }
+    await api('PUT', `/api/tournaments/${code}/structure`, { directorToken, structure: { phases, divisions } });
+    smsg('Saved. The stats pages show it within a minute.');
+  } catch (e) { smsg('Could not save: ' + e.message, false); }
 }
 
 // Public stats link + YellowFruit download — no director token required to view.
@@ -1084,7 +1155,7 @@ async function refreshRosterAlerts() {
       return el('li', {},
         el('strong', { textContent: a.name }),
         el('span', { className: 'muted-count', textContent:
-          ` ${a.team ? `· ${a.team} ` : ''}· room ${a.room} · ${when}` }));
+          ` ${a.team ? `· ${a.team} ` : ''}· room ${a.room} · ${when}${a.addedBy ? ` · added by ${a.addedBy}` : ''}` }));
     }));
   } catch { /* leave as-is */ }
 }
@@ -1637,7 +1708,9 @@ async function refreshErrata() {
       const li = el('li', {});
       const col = el('span', { className: 'pcol' });
       col.append(el('span', { className: 'pname' },
-        `${e.questionType === 'bonus' ? 'Bonus' : 'Tossup'} ${e.questionNumber} — Round ${e.round} · Room ${e.room}`));
+        `${e.questionType === 'bonus' ? 'Bonus' : 'Tossup'} ${e.questionNumber} — Round ${e.round} · Room ${e.room}`
+        // From a player (the tournament lets them flag errata): who.
+        + (e.source === 'player' ? ` · ${e.by || 'a player'}${e.team ? ` (${e.team})` : ''}` : '')));
       if (e.text) col.append(el('span', { className: 'pjoined', style: 'white-space: pre-line' }, e.text));
       li.append(col);
       return li;

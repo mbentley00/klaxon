@@ -4,7 +4,9 @@
 // Individuals, Scoreboard, Team Detail, Player Detail, Round Report), matching
 // its layout, columns, tooltips, styling, and inter-page links.
 //
-// Klaxon has no phase/division structure, so all games are shown as one phase.
+// The director's structure (stats.js) splits it: phases as YellowFruit's
+// stages, standings by bracket or division, individuals by division. The
+// served pages can also be narrowed to one division or bracket (a "view").
 // ---------------------------------------------------------------------------
 
 // servedOnly pages appear on the live site but stay out of the downloadable
@@ -255,8 +257,13 @@ ${valueCols.map((v) => th(String(v), { align: true, width: '5%' })).join('\n')}
 ${th('TUH', { align: true, abbr: 'Tossups heard' })}
 ${th('PP20TUH', { align: true, abbr: 'Points per 20 tossups heard' })}
 </tr>`;
-  const body = stats.phases.map((phase) => {
-    const players = [...phase.players].sort((a, b) => pp20(b.points, b.tuh) - pp20(a.points, a.tuh));
+  // Divisions (a Varsity and a JV field) rank their players apart; brackets,
+  // pools within one phase, don't.
+  const divisions = (stats.views || []).filter((v) => v.kind === 'division');
+  const divisionOf = new Map();
+  for (const v of divisions) for (const t of v.teams) if (!divisionOf.has(t)) divisionOf.set(t, v.name);
+  const table = (list) => {
+    const players = [...list].sort((a, b) => pp20(b.points, b.tuh) - pp20(a.points, a.tuh));
     const ranks = withRanks(players, (p) => pp20(p.points, p.tuh).toFixed(6));
     const rows = players.map((p, i) => `<tr>
 ${td(ranks[i])}
@@ -267,11 +274,17 @@ ${valueCols.map((v) => td(String(p.ac.get(v) || 0), { align: true })).join('\n')
 ${td(String(p.tuh), { align: true })}
 ${td(f2(pp20(p.points, p.tuh)), { align: true })}
 </tr>`).join('\n');
-    return `${sectionHeader(phase.name)}
-<table  class=fwBelow1000px >
+    return `<table  class=fwBelow1000px >
 ${header}
 ${rows}
 </table>`;
+  };
+  const body = stats.phases.map((phase) => {
+    if (!divisions.length) return `${sectionHeader(phase.name)}\n${table(phase.players)}`;
+    const groups = [...divisions.map((v) => v.name), 'Unassigned'].map((name) => ({
+      name, players: phase.players.filter((p) => (divisionOf.get(p.team) || 'Unassigned') === name),
+    })).filter((g) => g.players.length);
+    return `${sectionHeader(phase.name)}\n${groups.map((g) => `<h3>\n${esc(g.name)}\n</h3>\n${table(g.players)}`).join('\n')}`;
   }).join('\n');
   return pageShell('Individuals', link, body, pages);
 }
@@ -379,7 +392,8 @@ ${foot}
   };
 
   const renderRound = (r, phaseName) => {
-    const gamesHtml = r.games.map((g, gi) => {
+    const gamesHtml = r.games.map((g, i) => {
+      const gi = g.gameIndex ?? i;   // its own place, so links hold in a narrowed view
       const sorted = [...g.teams].sort((a, b) => b.total - a.total);
       const title = sorted.map((t) => `${esc(t.name)} ${t.total}`).join(', ')
         + (g.live ? ' <span style="color:#c62828;font-size:.8em">&#9679; in progress</span>' : '');
@@ -623,9 +637,24 @@ const RENDERERS = {
   live: renderLive,
 };
 
-export function renderReport(page, stats, link, pages = PAGES) {
+// opts.views: the served pages' view switcher, [{ label, href, current }]:
+// "All teams", then each division and bracket. Never in the zip.
+export function renderReport(page, stats, link, pages = PAGES, opts = {}) {
   const fn = RENDERERS[page];
-  return fn ? fn(stats, link, pages) : null;
+  let html = fn ? fn(stats, link, pages) : null;
+  if (html && opts.views?.length > 1) {
+    const items = opts.views.map((v) => (v.current
+      ? `<strong aria-current="page">${esc(v.label)}</strong>`
+      : `<a HREF=${v.href}>${esc(v.label)}</a>`)).join(' &middot;\n');
+    const bar = `<nav class="viewBar" aria-label="Show" style="margin: 8px 0 0; line-height: 1.8;">\nShow: ${items}\n</nav>`;
+    html = html.replace('</table>\n<h1 id=#top>', `</table>\n${bar}\n<h1 id=#top>`);
+  }
+  if (html && stats.view) {
+    const name = esc(stats.view.name);
+    html = html.replace(/<h1 id=#top>\n([^<\n]*)\n<\/h1>/, (m, t) => `<h1 id=#top>\n${t} &mdash; ${name}\n</h1>`)
+      .replace(/<title>\n([^<\n]*)\n<\/title>/, (m, t) => `<title>\n${t} - ${name}\n</title>`);
+  }
+  return html;
 }
 
 export { PAGES };

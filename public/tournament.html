@@ -209,10 +209,10 @@
       </div>
     </section>
 
-    <!-- Tournament structure: phases + divisions (director only) -->
+    <!-- Tournament structure: phases, divisions, brackets (director only) -->
     <section class="panel" id="structure-panel" data-tab="stats">
       <h3>Tournament structure</h3>
-      <p class="hint">Optional. Splits the stat report by phase and division.</p>
+      <p class="hint">Optional. Splits the stats by phase, division and bracket. Each division and bracket also gets its own view of the stats pages.</p>
       <div class="modaq-block">
         <h4>Phases</h4>
         <p class="hint">One per line: <code>Prelims: 1,2,3,4</code>. A number matches “Round 1”. Write other rounds by name.</p>
@@ -220,13 +220,18 @@
           placeholder="Prelims: 1,2,3,4,5,6,7&#10;Playoffs: 8,9,10,11"></textarea>
       </div>
       <div class="modaq-block">
-        <h4>Divisions / tiers <span id="div-count" class="muted-count"></span>
-          <button id="div-add" class="tiny ghost">Add division</button></h4>
+        <h4>Divisions and brackets <span id="div-count" class="muted-count"></span></h4>
+        <p class="hint"><strong>Divisions</strong> run the whole tournament (Varsity and JV): separate standings and individual stats.
+          <strong>Brackets</strong> are pools within one phase (Prelims Bracket A, Playoffs Gold).</p>
+        <div class="row">
+          <button id="div-add" type="button" class="tiny ghost">Add divisions</button>
+          <button id="bracket-add" type="button" class="tiny ghost">Add brackets</button>
+        </div>
         <div id="div-rows"></div>
+        <div id="div-table" class="grouping-table-wrap hidden"></div>
       </div>
       <button id="structure-save" class="primary tiny">Save structure</button>
       <p id="structure-msg" class="msg"></p>
-      <datalist id="phase-names"></datalist>
     </section>
 
     <!-- ============================== SETTINGS ============================== -->

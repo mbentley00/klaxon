@@ -59,3 +59,14 @@
   descent-override: 30%;
   line-gap-override: 0%;
 }
+
+/* Roboto Flex (OFL), trimmed to the Latin range and two axes: weight 300-800, width 75-125.
+   Only MODAQ's Prosody view uses it ("Prosody Flex"): width shows how slowly a word is said, weight how loudly. */
+@font-face {
+  font-family: "Prosody Flex";
+  src: url(/fonts/roboto-flex-prosody.woff2) format("woff2");
+  font-weight: 300 800;
+  font-stretch: 75% 125%;
+  font-style: normal;
+  font-display: swap;
+}

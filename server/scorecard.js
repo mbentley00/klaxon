@@ -44,7 +44,7 @@ export function roundSummary(room, { since = 0, round = null, errata = [] } = {}
   for (const p of protests) byStatus[p.status] = (byStatus[p.status] || 0) + 1;
 
   const withdrawals = entries.filter((e) => e.type === 'withdraw');
-  const roomErrata = (errata || []).filter((e) =>
+  const roomErrata = (errata || []).filter((e) => e.source !== 'player').filter((e) =>
     String(e?.room || '').toUpperCase() === room.code && (round == null || String(e?.round ?? '') === String(round)));
 
   return {

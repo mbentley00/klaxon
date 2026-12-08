@@ -92,6 +92,11 @@ const serializeRoom = (r) => ({
   // recordEveningGame).
   evening: r.evening || null,
   eveningSheet: r.eveningSheet || null,
+  // Who is in the game being read (see "seats"): kept, so a restart mid-game
+  // doesn't open the buzzers of players who aren't in it.
+  gameTeamsSet: r.gameTeamsSet === true,
+  lineupActive: r.lineupActive || null,
+  sitOut: r.sitOut || [],
   chat: r.chat || []
 });
 
@@ -191,6 +196,7 @@ export function hydrate({ tournaments: tournamentRecords = [], rooms: roomRecord
       buzzPoints: t.buzzPoints === true,
       playtest: t.playtest === true,
       showQuestions: t.showQuestions === true,
+      playerErrata: t.playerErrata === true,
       questionLag: clampNum(t.questionLag, 0, 20, DEFAULT_QUESTION_LAG)
     });
   }
@@ -367,7 +373,7 @@ export function bucketForRoom(room) {
 }
 
 export function createTournament({ name, schedule = [], defaults = {}, format = {}, requireReaderAccounts = false, date = '', listed = false, playerScoresheet = true, scoresheetCategories = false, buzzPoints = false, playtest = false,
-  showQuestions = false, questionLag = DEFAULT_QUESTION_LAG }) {
+  showQuestions = false, questionLag = DEFAULT_QUESTION_LAG, playerErrata = false }) {
   let code;
   do { code = roomCode(5); } while (tournaments.has(code));
   const t = {
@@ -416,6 +422,9 @@ export function createTournament({ name, schedule = [], defaults = {}, format = 
     // Show players the full text of a question once the room is done with it.
     // Off by default, and held back further by questionLag below.
     showQuestions: showQuestions === true,
+    // Players can flag a question for errata and write it up (see
+    // playerErrataOn). Off by default.
+    playerErrata: playerErrata === true,
     // How many questions BEHIND the room the text runs. The reveal gate
     // already refuses to release a cycle the room hasn't finished; the lag is
     // a second margin on top, for the room where someone is a question behind
@@ -551,7 +560,7 @@ export function listPublicRooms(limit = 12) {
     if (!room.settings?.listed || room.ended) continue;
     const members = [...room.members.values()];
     const players = members.filter((m) => m.role === 'player' && m.connected).length;
-    const host = members.some((m) => m.role !== 'player' && m.role !== 'spectator' && m.connected);
+    const host = members.some((m) => (m.role === 'reader' || m.role === 'co-reader') && m.connected);
     if (!host && !players) continue;
     const session = room.shootoutSession;
     const packets = session?.packets ?? [];
@@ -624,6 +633,8 @@ export function nextGame(room, by = null, { keepPlayers = false } = {}) {
   room.roster = null;
   room.rosterTeams = [];
   room.gameTeamsSet = false;
+  room.lineupActive = null;
+  room.sitOut = [];
   room.scoresheet = null;
   room.scoresheetPacket = null;
   room.catGate = null;
@@ -819,6 +830,47 @@ export function setAutoRelease(tournament, enabled) {
   return tournament.autoRelease;
 }
 
+// Players flag questions for errata from their own page: a tournament-level
+// choice, off by default, and never outside a tournament (errata are kept
+// with the tournament, for its director).
+export function setPlayerErrata(tournament, enabled) {
+  tournament.playerErrata = enabled === true;
+  persistTournament(tournament);
+  return tournament.playerErrata;
+}
+export function playerErrataOn(room) {
+  const t = room?.tournamentCode ? tournaments.get(room.tournamentCode) : null;
+  return !!t && t.playerErrata === true && !room.settings.shootout;
+}
+// What a player's page needs to flag the question being read: the round, the
+// question's number and whether its bonus is being read, and whether the game
+// is over (when the page asks for the write-up).
+function playerErrataInfo(room) {
+  const status = roomStatus(room);
+  return {
+    round: String(room.liveGame?.round ?? ''),
+    q: room.modaqQuestion || 0,
+    bonus: !!bonusTeam(room),
+    finished: status.state === 'finished'
+  };
+}
+// The answer line of a tossup a player is writing an erratum for: only for a
+// question the room has finished (the gate that releases categories, see
+// revealCeiling), or any question read once the game is over.
+export function errataAnswer(room, round, questionNumber) {
+  if (String(round ?? '') !== String(room.liveGame?.round ?? '')) return null;
+  const n = Math.floor(Number(questionNumber));
+  const current = room.modaqQuestion || 0;
+  // (Once the game is filed the moderator's page clears its game, and the
+  // room's question number with it: the last one the live game reached stands.)
+  const ceiling = roomStatus(room).state === 'finished'
+    ? Math.max(current, Number(room.liveGame?.reached) || 0)
+    : Math.min(Number(room.catGate?.played) || 0, current - 1);
+  if (!(n >= 1 && n <= ceiling)) return null;
+  const line = room.packetLists?.answers?.[n - 1];
+  return typeof line === 'string' ? answerLine(line.replace(/<[^>]*>/g, '')) : null;
+}
+
 export function setPlayerScoresheet(tournament, enabled) {
   tournament.playerScoresheet = enabled !== false;
   persistTournament(tournament);
@@ -899,7 +951,10 @@ export function ensurePlayerKey(tournament) {
 
 // --- membership -----------------------------------------------------------
 
-const ROLES = new Set(['reader', 'co-reader', 'spectator', 'player']);
+// 'pending': asked to join a tournament room under a name its roster doesn't
+// have. They watch, unable to buzz, until a moderator adds them (approveJoin)
+// or turns them away (denyJoin). Nobody outside the roster plays.
+const ROLES = new Set(['reader', 'co-reader', 'spectator', 'player', 'pending']);
 
 // Players connected at once. Disconnected ones don't count, so a player who
 // dropped can always come back.
@@ -981,19 +1036,27 @@ export function joinRoom(room, { playerId, name, role, team, rosterTeam, rosterP
  * one, handled as a bare flag, marked a player who was sitting right there,
  * buzzing, as OFFLINE, with nothing to set it back.
  */
-export function attachSocket(room, playerId, socketId) {
+export function attachSocket(room, playerId, socketId, deviceId = null) {
   const m = room.members.get(playerId);
   if (!m) return;
   if (!m.sockets) m.sockets = new Set();   // runtime only; members aren't persisted
   m.sockets.add(socketId);
+  // Which browser each socket is: a player on a laptop and a phone is one
+  // member with two devices (see "seats").
+  if (!m.socketDevice) m.socketDevice = new Map();
+  m.socketDevice.set(socketId, deviceId || playerId);
   m.connected = true;
 }
+
+// How many browsers this member is connected on.
+export const deviceCount = (m) => new Set(m?.socketDevice?.values() || []).size;
 
 // Returns whether this actually took them offline (their last socket went).
 export function detachSocket(room, playerId, socketId) {
   const m = room.members.get(playerId);
   if (!m) return false;
   m.sockets?.delete(socketId);
+  m.socketDevice?.delete(socketId);
   const wasConnected = m.connected;
   m.connected = (m.sockets?.size ?? 0) > 0;
   const left = wasConnected && !m.connected;
@@ -1005,7 +1068,7 @@ export function setConnected(room, playerId, connected) {
   const m = room.members.get(playerId);
   if (!m) return;
   m.connected = connected;
-  if (!connected) m.sockets?.clear();
+  if (!connected) { m.sockets?.clear(); m.socketDevice?.clear(); }
 }
 
 // Reader removes a single player (staff can't be removed this way).
@@ -1014,10 +1077,14 @@ export function setConnected(room, playerId, connected) {
 // would otherwise read on each poll).
 const LIVE_GAME_QUIET_MS = 10 * 60 * 1000;
 export function noteLiveGame(room, { round, inProgress, currentQuestion }) {
+  const label = String(round ?? '').slice(0, 40);
+  const q = Number(currentQuestion) || 0;
   room.liveGame = {
-    round: String(round ?? '').slice(0, 40),
+    round: label,
     inProgress: inProgress === true,
-    q: Number(currentQuestion) || 0,
+    q,
+    // The furthest question this round's game got to (the final save says 0).
+    reached: Math.max(q, room.liveGame?.round === label ? Number(room.liveGame.reached) || 0 : 0),
     at: Date.now()
   };
   persistRooms(room);
@@ -1052,6 +1119,40 @@ export function leftForAnotherRoom(room, member) {
   const teams = new Set([...(playingTeamNames(room) || []), ...(room.massinger?.teams || [])].map(normTeam));
   const team = effectiveTeam(member);
   return !team || !teams.has(normTeam(team));
+}
+
+// A moderator adds someone who asked to join off the roster. `team` and
+// `name` are the roster's spelling (index.js has already put the name on the
+// tournament roster, or found it there). In the game being read, they are on
+// its roster too and linked at once, so their first buzz is theirs.
+export function approveJoin(room, playerId, team, name, by) {
+  const m = room.members.get(playerId);
+  if (!m || m.role !== 'pending') return { error: 'no_request' };
+  m.role = 'player';
+  m.name = String(name).slice(0, 40);
+  m.knownAs = null;
+  m.team = team;
+  m.claim = { team, player: name };
+  m.approvedBy = by || null;
+  delete m.requestedAt;
+  const tt = (room.tournamentTeams || []).find((t) => t.name === team);
+  if (tt && !tt.players.includes(name)) tt.players.push(name);
+  const rt = room.roster?.teams.find((t) => t.name === team);
+  if (rt && !rt.players.includes(name)) rt.players.push(name);
+  const playing = !!rt && room.rosterTeams.includes(team);
+  if (playing) assignRosterPlayer(room, playerId, team, name);
+  refreshWaiting(room);
+  pushLog(room, { type: 'approve_join', playerId, name, team, by: by || null });
+  persistRooms(room);
+  return { ok: true, playing };
+}
+
+export function denyJoin(room, playerId, by) {
+  const m = room.members.get(playerId);
+  if (!m || m.role !== 'pending') return false;
+  room.members.delete(playerId);
+  pushLog(room, { type: 'deny_join', playerId, name: m.name, team: m.team || null, by: by || null });
+  return true;
 }
 
 export function removePlayer(room, playerId) {
@@ -1185,6 +1286,7 @@ export function setRosterFromGameTeams(room, teams) {
   room.gameTeamsSet = true;
   const linked = autoLinkRosterPlayers(room);
   refreshWaiting(room);
+  seatPlayers(room);
   return { ok: true, teams: clean.length, linked };
 }
 
@@ -1241,6 +1343,192 @@ export function waitingForNextGame(room, m) {
   if (!room.tournamentCode || room.settings.shootout || !room.gameTeamsSet) return false;
   const playing = playingTeamKeys(room);
   return playing.size > 0 && !playing.has(normTeam(m.nextTeam));
+}
+
+// --- seats --------------------------------------------------------------------
+// In a tournament room a player is a SEAT: one roster player on one team,
+// however many browsers they have open. Devices share the seat's member, so a
+// laptop and a phone are one buzzer, one name in the queue and one MODAQ
+// player; a reconnect on another device is the same player coming back.
+//
+// And a seat's buzzer is on only when MODAQ's game has that player in its
+// lineup (lineupFromGame reads it from every update of the game). Everyone
+// else on a playing team is on the way in ('joining': the moderator page enters
+// them, from the tossup they arrived on), sat out by the moderator ('out'), or
+// not placed on a team yet ('unplaced'). Nobody can buzz and be missing from
+// MODAQ.
+const seatKey = (team, player) => `${normTeam(team)}\u0000${normTeam(player)}`;
+
+// The member a browser plays as: its own, or the seat it shares.
+export function deviceSeatId(room, deviceId) {
+  const to = deviceId ? room.deviceSeat?.get(deviceId) : null;
+  if (!to) return deviceId;
+  if (room.members.get(to)?.role === 'player') return to;
+  room.deviceSeat.delete(deviceId);
+  return deviceId;
+}
+
+export function shareSeat(room, deviceId, memberId) {
+  if (!deviceId || deviceId === memberId) return;
+  (room.deviceSeat ||= new Map()).set(deviceId, memberId);
+}
+
+export function leaveSeat(room, deviceId) {
+  room.deviceSeat?.delete(deviceId);
+}
+
+// Whoever already is this roster player here: linked to it, or having said so.
+export function seatHolder(room, claim) {
+  if (!claim?.team || !claim?.player) return null;
+  const players = [...room.members.values()].filter((m) => m.role === 'player');
+  return players.find((m) => m.rosterTeam === claim.team && m.rosterPlayer === claim.player)
+    || players.find((m) => m.claim?.team === claim.team && m.claim?.player === claim.player)
+    || null;
+}
+
+// With no roster to pick from, the same name on the same team is the same player.
+export function seatHolderByName(room, team, name) {
+  const t = normTeam(team), n = normTeam(name);
+  if (!t || !n || n === 'player') return null;
+  for (const m of room.members.values()) {
+    if (m.role !== 'player') continue;
+    if (normTeam(effectiveTeam(m)) === t && normTeam(displayName(m)) === n) return m;
+  }
+  return null;
+}
+
+// A browser's own member, given up for the seat it now shares.
+export function dropMember(room, playerId) {
+  if (!room.members.delete(playerId)) return false;
+  room.queue = room.queue.filter((q) => q.playerId !== playerId);
+  return true;
+}
+
+// Whether this room holds its buzzers to MODAQ's lineup: a tournament game
+// that is being read (not while the next one is being set up, when players
+// try their buzzers, and not before MODAQ has said who is in it).
+export function seatGateOn(room) {
+  return !!room.tournamentCode && !room.settings.shootout && !room.correctionOf
+    && room.gameTeamsSet === true && Array.isArray(room.lineupActive) && !settingUp(room);
+}
+// The next game is being set up: the lobby is open and MODAQ hasn't sent a
+// game since it opened. (A lobby left open in a closed tab doesn't count once
+// a game is being read again.)
+const settingUp = (room) => !!room.massingerLobby && !((room.lineupAt || 0) > room.massingerLobby.at);
+
+// A new game's roll call: who the moderator sat out. Everything the last game
+// knew about who was in it is dropped.
+export function startSeats(room, teams) {
+  const out = [];
+  for (const t of Array.isArray(teams) ? teams : []) {
+    for (const p of Array.isArray(t?.sitOut) ? t.sitOut : []) out.push(seatKey(t?.name, p));
+  }
+  room.sitOut = out;
+  room.lineupActive = null;
+  room.modaqQuestion = 0;
+  for (const m of room.members.values()) { delete m.enterFrom; delete m.arrivedQ; }
+  // Browsers whose shared player has left the room.
+  for (const [device, id] of room.deviceSeat || []) if (!room.members.has(id)) room.deviceSeat.delete(device);
+  persistRooms(room);
+}
+
+// MODAQ's game, on every update: the players in its latest lineup are the
+// ones playing. Someone who was in it and no longer is was taken out by the
+// moderator, and stays out until the moderator puts them back.
+export function lineupFromGame(room, match) {
+  // Only where the gate can apply: a shootout's lineup changes with every
+  // arrival, and nothing reads it.
+  if (!room.tournamentCode || room.settings.shootout || room.correctionOf) return;
+  if (!match || !Array.isArray(match.match_teams)) {
+    room.lineupActive = null;
+    return;
+  }
+  const active = new Set();
+  for (const mt of match.match_teams) {
+    const team = mt?.team?.name;
+    const lineups = (Array.isArray(mt?.lineups) ? mt.lineups : [])
+      .slice().sort((a, b) => (Number(a?.first_question) || 1) - (Number(b?.first_question) || 1));
+    const last = lineups[lineups.length - 1];
+    const names = last
+      ? (last.players || []).map((p) => p?.name)
+      : (mt?.match_players || []).map((mp) => mp?.player?.name);
+    for (const n of names) if (team && n) active.add(seatKey(team, n));
+  }
+  room.lineupAt = Date.now();
+  const out = new Set(room.sitOut || []);
+  for (const k of room.lineupActive || []) if (!active.has(k)) out.add(k);
+  for (const k of active) out.delete(k);
+  const next = [...active];
+  const changed = JSON.stringify(next) !== JSON.stringify(room.lineupActive || null)
+    || out.size !== (room.sitOut || []).length;
+  room.sitOut = [...out];
+  room.lineupActive = next;
+  if (changed) persistRooms(room);
+}
+
+// The tossup someone arriving now comes in on: the one being read, or the
+// next one once this one has been answered and its bonus is being read.
+export function arrivalQuestion(room) {
+  return Math.max(1, (room.modaqQuestion || 1) + (bonusTeam(room) ? 1 : 0));
+}
+
+// null where the gate doesn't apply (and for a player waiting for a later
+// game, who has a state of their own).
+export function seatState(room, m) {
+  if (!m || m.role !== 'player' || !seatGateOn(room)) return null;
+  if (waitingForNextGame(room, m)) return null;
+  if (!m.rosterTeam || !m.rosterPlayer) return 'unplaced';
+  const key = seatKey(m.rosterTeam, m.rosterPlayer);
+  if (room.lineupActive.includes(key)) return 'playing';
+  return (room.sitOut || []).includes(key) ? 'out' : 'joining';
+}
+
+// Every player's seat state, worked out once for a broadcast (null where the
+// gate is off), stamping the tossup each player on the way in arrived on.
+function seatStates(room) {
+  if (!seatGateOn(room)) return null;
+  const active = new Set(room.lineupActive), out = new Set(room.sitOut || []);
+  const states = new Map();
+  for (const m of room.members.values()) {
+    if (m.role !== 'player' || waitingForNextGame(room, m)) continue;
+    let s = 'unplaced';
+    if (m.rosterTeam && m.rosterPlayer) {
+      const key = seatKey(m.rosterTeam, m.rosterPlayer);
+      s = active.has(key) ? 'playing' : out.has(key) ? 'out' : 'joining';
+    }
+    states.set(m.id, s);
+    // (Arriving is connecting: someone on the roster who isn't here hasn't.)
+    if (s === 'joining' && m.connected) {
+      if (!m.enterFrom) m.enterFrom = m.arrivedQ || arrivalQuestion(room);
+    } else if (m.enterFrom) {
+      delete m.enterFrom;
+      delete m.arrivedQ;
+    }
+  }
+  return states;
+}
+
+// Every player on a playing team gets a seat in the game's roster: linked to
+// their roster name, which is added to the game's team if MODAQ's teams didn't
+// have it (a player added to the tournament after the game was set up, or a
+// typed name in a tournament without a roster).
+export function seatPlayers(room) {
+  if (!room.tournamentCode || room.settings.shootout || !room.gameTeamsSet || !room.roster) return 0;
+  let seated = 0;
+  for (const m of room.members.values()) {
+    if (m.role !== 'player' || m.rosterPlayer) continue;
+    const teamName = normTeam(m.claim?.team || effectiveTeam(m));
+    const t = teamName && room.roster.teams.find((x) => room.rosterTeams.includes(x.name) && normTeam(x.name) === teamName);
+    if (!t) continue;
+    const name = String(m.claim?.player || m.knownAs || m.name || '').trim().slice(0, 60);
+    if (!name || name === 'Player') continue;
+    let player = t.players.find((p) => normTeam(p) === normTeam(name));
+    if (!player) { t.players.push(name); player = name; }
+    const taken = [...room.members.values()].some((o) => o !== m && o.rosterTeam === t.name && o.rosterPlayer === player);
+    if (!taken && assignRosterPlayer(room, m.id, t.name, player)) seated++;
+  }
+  if (seated) { refreshWaiting(room); persistRooms(room); }
+  return seated;
 }
 
 // Attach every unassigned buzzer to the roster player whose name matches what
@@ -1937,8 +2225,16 @@ function pushLog(room, entry) {
 // What the join gate needs before anyone has joined: the teams playing here
 // and their players, so a player can pick themselves rather than type a name
 // nobody can match. Only offered when the room asks players to join this way.
+// Players pick themselves off the roster: when the room asks for it, and
+// always in a tournament room (see rosterRequired in index.js), where a buzz
+// has to belong to a player the tournament knows.
+export function rosterJoinOn(room) {
+  if (room.settings.shootout) return false;
+  return room.settings.rosterJoin === true || (!!room.tournamentCode && !room.correctionOf);
+}
+
 export function joinRoster(room) {
-  if (!room.settings.rosterJoin) return null;
+  if (!rosterJoinOn(room)) return null;
   // Before the room's first game it has no roster of its own: offer the whole
   // tournament's, so an early player still picks their team and name instead
   // of typing them. index.js seats a pick like that on the team (it isn't
@@ -2068,6 +2364,7 @@ export function teamLockedOut(room, member) {
 }
 
 export function publicState(room) {
+  const seats = seatStates(room);
   return {
     code: room.code,
     name: room.name,
@@ -2134,6 +2431,9 @@ export function publicState(room) {
         session: shootout.publicSession(room.shootoutSession)
       }
       : null,
+    // Players can flag questions for errata (null when the tournament hasn't
+    // turned it on): see playerErrataInfo.
+    errata: playerErrataOn(room) ? playerErrataInfo(room) : null,
     // The tail of it: the whole log would ride in every broadcast, and a buzz
     // causes one. The moderator's export reads the rest (see chatTranscript).
     chat: chatOn(room) ? shootout.messages(room) : [],
@@ -2159,7 +2459,14 @@ export function publicState(room) {
       rosterTeam: m.rosterTeam || null, rosterPlayer: m.rosterPlayer || null,
       assignedTeam: m.assignedTeam || null, isCaptain: m.isCaptain === true,
       offRoster: m.offRoster === true,
+      // Asked to join off the roster, waiting on a moderator (role 'pending').
+      requestedAt: m.role === 'pending' ? m.requestedAt || m.joinedAt || null : undefined,
       waiting: waitingForNextGame(room, m),
+      // Where they stand in the game being read (see seatState), the tossup
+      // someone on the way in arrived on, and how many browsers they're on.
+      seat: seats?.get(m.id) || null,
+      enterFrom: m.enterFrom || m.arrivedQ || null,
+      devices: deviceCount(m),
       nextTeam: m.nextTeam || null,
       // A team they asked to move to, from the next packet (see setOwnTeam).
       pendingTeam: m.pendingTeam || null,

@@ -11,9 +11,12 @@ window.addEventListener('pageshow', (e) => {
   if (e.persisted) { msg.textContent = ''; msg.className = 'msg'; }
 });
 
-const useModaq = $('#use-modaq');
-// Klaxon's own scoresheet (/r/CODE/score) files the same game MODAQ does, so it's a
-// kind of MODAQ room. It scores two teams, so not for a shootout.
+// How the game is read and scored: MODAQ, Klaxon's own scoresheet
+// (/r/CODE/score), or the buzzer alone. One or the other, never both. The
+// scoresheet files the same game MODAQ does, so to the server it's a kind of
+// MODAQ room; it scores two teams, so not for a shootout.
+const scoring = () => document.querySelector('input[name=scoring]:checked').value;
+const useModaq = { get checked() { return scoring() !== 'none'; } };
 const useSheet = $('#use-sheet');
 const queue = $('#opt-queue');
 const withdraw = $('#opt-withdraw');
@@ -42,13 +45,14 @@ chat.addEventListener('change', () => { chat.dataset.touched = '1'; });
 function chatDefault() {
   if (!chat.dataset.touched) chat.checked = format() === 'shootout' && useModaq.checked;
 }
-useModaq.addEventListener('change', chatDefault);
+for (const r of document.querySelectorAll('input[name=scoring]')) r.addEventListener('change', () => { chatDefault(); sync(); });
 
 // Show only the options that mean something for the choices made, so the form
 // can't promise what the room won't do.
 function sync() {
   const shootout = format() === 'shootout';
-  $('#use-sheet-row').classList.toggle('hidden', shootout || !useModaq.checked);
+  $('#use-sheet-row').classList.toggle('hidden', shootout);
+  if (shootout && useSheet.checked) $('#use-modaq').checked = true;
   $('#opt-withdraw-row').classList.toggle('hidden', !queue.checked);
   $('#opt-cooldown-row').classList.toggle('hidden', !(queue.checked && withdraw.checked));
   // MODAQ clears the buzzer when you rule on the answer.
@@ -62,7 +66,7 @@ function sync() {
 }
 
 for (const r of document.querySelectorAll('input[name=format]')) r.addEventListener('change', preset);
-for (const c of [useModaq, useSheet, queue, withdraw, typed]) c.addEventListener('change', sync);
+for (const c of [queue, withdraw, typed]) c.addEventListener('change', sync);
 
 // A MODAQ game is kept on the server (see /games), but a logged-out reader
 // can only get it back from this browser: say so before the room exists.
