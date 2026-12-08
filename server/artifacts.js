@@ -230,7 +230,9 @@ export async function listPackets(bucket) {
         tossups: meta[round]?.tossups,
         order: meta[round]?.order,
         // the uploaded file's name (see savePacket); undefined for older rounds
-        source: meta[round]?.source
+        source: meta[round]?.source,
+        // the room whose moderator uploaded it (null: the director)
+        uploadedBy: meta[round]?.uploadedBy ?? null
       }))
       .sort(packetOrderCompare);
   } catch (e) { if (e.code === 'ENOENT') return []; throw e; }
@@ -261,6 +263,26 @@ export async function setPacketOrder(bucket, rounds) {
   }
   await setPacketMeta(bucket, meta);
   return listPackets(bucket);
+}
+
+// The director gives a round's packet another label (a moderator's upload
+// under the wrong round, say). Its order, release state, tiebreaker flag and
+// file name go with it. Games already filed keep the label they were played
+// under. 'not_found' / 'exists' / 'bad_name' when it can't be done.
+export async function renamePacket(bucket, from, to) {
+  const a = safeName(from, 'round');
+  const wanted = String(to ?? '').trim();
+  if (!wanted) return { error: 'bad_name' };
+  const b = safeName(wanted, 'round');
+  if (a === b) return { round: b };
+  const dir = path.join(bucketDir(bucket), 'packets');
+  if ((await readTextOrNull(path.join(dir, `${a}.json`))) == null) return { error: 'not_found' };
+  if ((await readTextOrNull(path.join(dir, `${b}.json`))) != null) return { error: 'exists' };
+  await fs.rename(path.join(dir, `${a}.json`), path.join(dir, `${b}.json`));
+  const meta = await getPacketMeta(bucket);
+  if (meta[a]) { meta[b] = meta[a]; delete meta[a]; }
+  await setPacketMeta(bucket, meta);
+  return { round: b };
 }
 
 export async function deletePacket(bucket, round) {

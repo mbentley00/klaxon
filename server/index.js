@@ -1180,6 +1180,16 @@ app.delete('/api/tournaments/:code/packets/:round', ah(async (req, res) => {
   res.json({ ok: true });
 }));
 
+// Director renames a round's packet (see artifacts.renamePacket).
+app.put('/api/tournaments/:code/packets/:round/rename', ah(async (req, res) => {
+  const t = tournamentOr(res, req.params.code); if (!t) return;
+  if (!directorOk(t, req.body?.directorToken)) return res.status(403).json({ error: 'forbidden' });
+  const r = await artifacts.renamePacket({ kind: 't', code: t.code }, req.params.round, req.body?.to);
+  if (r.error) return res.status(r.error === 'not_found' ? 404 : r.error === 'exists' ? 409 : 400).json({ error: r.error });
+  notifyPacketsChanged(t);
+  res.json(r);
+}));
+
 app.get('/api/tournaments/:code/packets', ah(async (req, res) => {
   const t = tournamentOr(res, req.params.code); if (!t) return;
   if (!directorOk(t, req.query.directorToken)) return res.status(403).json({ error: 'forbidden' });

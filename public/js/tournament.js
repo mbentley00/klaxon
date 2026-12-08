@@ -1193,6 +1193,8 @@ async function refreshPackets() {
       nameWrap.append(document.createTextNode(`Round ${i + 1}`));
       if (p.round !== String(i + 1)) nameWrap.append(el('span', { className: 'packet-file' }, p.round));
       if (p.tiebreaker) nameWrap.append(el('span', { className: 'tag-badge' }, 'TB'));
+      // A moderator's own upload, not the director's: which room's.
+      if (p.uploadedBy) nameWrap.append(el('span', { className: 'muted-count' }, ` from room ${p.uploadedBy}`));
       // Rounds uploaded before the count was recorded don't have one.
       if (p.tossups > 0) {
         nameWrap.append(el('span', { className: 'muted-count' },
@@ -1207,7 +1209,7 @@ async function refreshPackets() {
       // has nothing to gain. An older round with no recorded count still offers
       // it — the server refuses if there's nothing there.
       if (p.tiebreaker && p.tossups !== 1) controls.append(splitButton(p));
-      controls.append(replaceButton(p, i + 1), deleteButton(p, i + 1));
+      controls.append(renameButton(p, i + 1), replaceButton(p, i + 1), deleteButton(p, i + 1));
       li.append(controls);
       if (p.massinger) li.append(massingerCheckRow(p.massinger));
       ul.append(li);
@@ -1378,6 +1380,27 @@ function replaceButton(p, number) {
   };
   const wrap = el('span', { className: 'packet-replace' }, btn, pick);
   return wrap;
+}
+
+function renameButton(p, number) {
+  const btn = el('button', { className: 'ghost tiny', textContent: 'Rename…' });
+  btn.setAttribute('aria-label', `Rename the packet for Round ${number}`);
+  btn.onclick = async () => {
+    const to = (prompt(`New label for "${p.round}"`
+      + (p.games > 0 ? `\n\n${p.games} game${p.games === 1 ? '' : 's'} already played keep the old label.` : ''), p.round) || '').trim();
+    if (!to || to === p.round) return;
+    btn.disabled = true;
+    try {
+      await api('PUT', `/api/tournaments/${code}/packets/${qt(p.round)}/rename`, { directorToken, to });
+      msay(`Renamed "${p.round}" to "${to}".`);
+      refreshPackets();
+      refreshTiebreakers();
+    } catch (e) {
+      msay(e.message === 'exists' ? `There is already a packet called "${to}".` : 'Could not rename: ' + e.message, false);
+      btn.disabled = false;
+    }
+  };
+  return btn;
 }
 
 function deleteButton(p, number) {
