@@ -277,7 +277,9 @@ app.post('/api/tournaments', ah(async (req, res) => {
     playtest: req.body?.playtest === true,
     showQuestions: req.body?.showQuestions === true,
     questionLag: req.body?.questionLag,
-    playerErrata: req.body?.playerErrata === true
+    playerErrata: req.body?.playerErrata === true,
+    playerNotes: req.body?.playerNotes === true,
+    powerMargin: req.body?.powerMargin === true
   });
   // Whoever makes a tournament can read in it.
   await approveDirector(t, account);
@@ -605,7 +607,9 @@ app.get('/api/tournaments/:code', (req, res) => {
     playtest: t.playtest === true,
     showQuestions: t.showQuestions === true,
     questionLag: t.questionLag ?? 2,
-    playerErrata: t.playerErrata === true
+    playerErrata: t.playerErrata === true,
+    playerNotes: t.playerNotes === true,
+    powerMargin: t.powerMargin === true
   });
 });
 
@@ -994,6 +998,9 @@ app.patch('/api/tournaments/:code/settings', ah(async (req, res) => {
     store.setPlayerErrata(t, b.playerErrata);
     eachRoom(t, emitState);   // players' pages show or hide the flag at once
   }
+  // The rooms are sent their state below, with the name.
+  if (typeof b.playerNotes === 'boolean') store.setPlayerNotes(t, b.playerNotes);
+  if (typeof b.powerMargin === 'boolean') store.setPowerMargin(t, b.powerMargin);
   // Room names (blank: the room shows its code). Only this tournament's rooms.
   if (b.roomNames && typeof b.roomNames === 'object') {
     for (const [rc, name] of Object.entries(b.roomNames)) {
@@ -4066,6 +4073,14 @@ io.on('connection', (socket) => {
       case 'set_options':
         store.setOptions(room, payload.options || {});
         break;
+      // The moderator shows the players this tossup's note, or takes it down.
+      case 'player_note': {
+        const res = payload.show === true
+          ? store.showPlayerNote(room, payload.question, payload.text)
+          : (store.hidePlayerNote(room), { ok: true });
+        if (res.ok) emitState(room);
+        return ack?.(res);
+      }
       case 'set_roster_teams':
         store.setRosterTeams(room, payload.teams || []);
         break;
@@ -4394,6 +4409,10 @@ io.on('connection', (socket) => {
         } else if (payload.qbj || Array.isArray(payload.answers)) {
           // (Not when the reader's page clears its game at the end of a round:
           // players writing up errata still want that packet's answer lines.)
+          // Another packet: a note still up belongs to the last one.
+          if (room.packetLists && JSON.stringify(room.packetLists.questions) !== JSON.stringify(payload.questions)) {
+            store.hidePlayerNote(room);
+          }
           room.packetLists = { categories: payload.categories, answers: payload.answers, questions: payload.questions };
         }
         const lists = room.packetLists || {};
@@ -4401,6 +4420,7 @@ io.on('connection', (socket) => {
         const regulation = Number(payload.regulation ?? payload.export?.regulation);
         if (regulation > 0) room.regulation = regulation;
         store.teamLockoutFromGame(room, payload.qbj ?? null, payload.currentQuestion, payload.hasBonuses !== false);
+        store.playerNoteFromGame(room, payload.qbj ?? null);
         // Who MODAQ has playing: the only buzzers that are on (see "seats").
         store.lineupFromGame(room, payload.qbj ?? null);
         store.setScoresheet(room, payload.qbj ?? null, payload.currentQuestion, payload.hasBonuses !== false,
@@ -4409,6 +4429,7 @@ io.on('connection', (socket) => {
           // filed under the right one when the room moves on (see
           // setShootoutCurrent). Absent in every other mode.
           typeof payload.packet === 'string' ? payload.packet : null);
+        store.addPowerMargins(room, payload.missedPowers);
         // A team's protest is filed once MODAQ's game has it (the moderator
         // saved MODAQ's protest dialog; see protests.fileFromModaq).
         protests.fileFromModaq(room, payload.protests);

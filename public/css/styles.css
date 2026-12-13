@@ -362,7 +362,7 @@ body.win-blur .bz-sub { color: var(--warn); opacity: 1; font-weight: 600; }
    never pushes, so nothing a player is about to press moves. */
 .ruling-toast {
   position: absolute; top: 2.6em; left: 50%; z-index: 6;
-  display: inline-flex; align-items: center; gap: .5em;
+  display: inline-flex; align-items: center;
   padding: .45em 1em; border-radius: 999px; white-space: nowrap; max-width: calc(100% - 16px);
   font-family: var(--display); font-weight: 800; font-size: 1.15rem;
   border: 2px solid var(--line); box-shadow: 3px 3px 0 var(--shadow-ink);
@@ -371,9 +371,13 @@ body.win-blur .bz-sub { color: var(--warn); opacity: 1; font-weight: 600; }
 }
 .ruling-toast.rt-correct { background: var(--ok-bg); color: var(--ok-deep); border-color: var(--ok); }
 .ruling-toast.rt-wrong { background: var(--bad-bg); color: var(--bad); border-color: var(--bad); }
+.ruling-toast .rt-line { display: inline-flex; align-items: center; gap: .5em; max-width: 100%; min-width: 0; }
 .ruling-toast .rt-who { overflow: hidden; text-overflow: ellipsis; }
 .ruling-toast .rt-mark { font-size: 1.25em; line-height: 1; }
 .ruling-toast .rt-points { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+/* How far out of power the buzz was: a line of its own under the name. */
+.ruling-toast.rt-two { flex-direction: column; gap: 0; border-radius: 20px; }
+.ruling-toast .rt-missed { font-size: .78em; font-weight: 600; }
 .ruling-toast.rt-show { visibility: visible; animation: rt-pop 2.6s ease-out forwards; }
 @keyframes rt-pop {
   0% { opacity: 0; transform: translate(-50%, -6px) scale(.85); }
@@ -1013,6 +1017,18 @@ body.compact .scoresheet { display: none; }
   overflow: hidden;
 }
 .sheet-dialog::backdrop { background: rgba(0, 0, 0, .45); }
+
+/* A tossup's note to players, under the buzzer while the tossup is read. */
+.player-note {
+  max-width: 34rem; margin: 8px auto 0; padding: 8px 14px; box-sizing: border-box;
+  border: 2px solid var(--accent); border-radius: var(--radius); background: var(--surface); color: var(--ink);
+  font-size: 1.1rem; font-weight: 700; text-align: center; overflow-wrap: anywhere;
+}
+.player-note:empty { display: none; }
+.player-note-label {
+  margin-right: 8px; font-family: var(--mono); font-size: .7rem; font-weight: 600;
+  text-transform: uppercase; letter-spacing: .08em; color: var(--accent-deep);
+}
 
 /* A player's errata: the flag under the buzzer and MODAQ's errata dialog. */
 .errata-line { margin-top: 8px; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }

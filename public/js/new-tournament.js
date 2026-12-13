@@ -82,6 +82,15 @@ const showQuestionsBox = $('#fmt-show-questions');
 const showLag = () => $('#fmt-question-lag-row').classList.toggle('hidden', !showQuestionsBox.checked);
 showQuestionsBox.addEventListener('change', showLag);
 showLag();
+// Words out of power: needs a power mark to count from, and the players'
+// scoresheet, which the pop-up is drawn from.
+const showMargin = () => {
+  const powers = (scheme) => scheme.value !== '10/-5';
+  $('#so-power-margin-row').classList.toggle('hidden', !powers($('#so-scheme')));
+  $('#fmt-power-margin-row').classList.toggle('hidden', !powers($('#fmt-scheme')) || !$('#fmt-player-scoresheet').checked);
+};
+for (const id of ['#so-scheme', '#fmt-scheme', '#fmt-player-scoresheet']) $(id).addEventListener('change', showMargin);
+showMargin();
 
 const massingerBox = $('#fmt-massinger');
 const showMassingerOptions = () => $('#massinger-options').classList.toggle('hidden', !massingerBox.checked);
@@ -212,6 +221,9 @@ async function startEditing() {
     $('#so-scheme').value = f.tossupScheme || '15/10/-5';
     $('#so-bonuses').checked = f.hasBonuses === true;
     $('#so-notes').value = f.notes || '';
+    $('#so-player-notes').checked = t.playerNotes === true;
+    $('#so-power-margin').checked = t.powerMargin === true;
+    showMargin();
   } else {
     $('#fmt-scheme').value = f.tossupScheme || '15/10/-5';
     $('#fmt-bonuses').checked = f.hasBonuses !== false;
@@ -221,6 +233,9 @@ async function startEditing() {
     $('#fmt-question-lag').value = t.questionLag ?? 2;
     showLag();
     $('#fmt-player-errata').checked = t.playerErrata === true;
+    $('#fmt-player-notes').checked = t.playerNotes === true;
+    $('#fmt-power-margin').checked = t.powerMargin === true;
+    showMargin();
     $('#fmt-buzz-points').checked = t.buzzPoints === true;
     $('#fmt-swiss').checked = f.swiss === true;
     $('#fmt-swiss-rounds').value = f.swissRounds ?? 5;
@@ -285,6 +300,8 @@ async function saveEdits() {
   if (kind() === 'shootout') {
     body.defaults = shootoutDefaults();
     body.format = { tossupScheme: $('#so-scheme').value, hasBonuses: $('#so-bonuses').checked, notes: $('#so-notes').value };
+    body.playerNotes = $('#so-player-notes').checked;
+    body.powerMargin = $('#so-power-margin').checked;
   } else {
     Object.assign(body, teamSettings());
   }
@@ -329,7 +346,9 @@ function teamSettings() {
     buzzPoints: $('#fmt-buzz-points').checked,
     showQuestions: $('#fmt-show-questions').checked,
     questionLag: Number($('#fmt-question-lag').value),
-    playerErrata: $('#fmt-player-errata').checked
+    playerErrata: $('#fmt-player-errata').checked,
+    playerNotes: $('#fmt-player-notes').checked,
+    powerMargin: $('#fmt-power-margin').checked
   };
 }
 
@@ -435,6 +454,8 @@ async function createShootout() {
   const r = await api('POST', '/api/tournaments', {
     name: $('#tournament-name').value.trim() || undefined,
     defaults: shootoutDefaults(),
+    playerNotes: $('#so-player-notes').checked,
+    powerMargin: $('#so-power-margin').checked,
     format: {
       kind: 'shootout',
       tossupScheme: $('#so-scheme').value,

@@ -732,6 +732,8 @@ const PIP_CSS = `
   .pip-buzz:not(:disabled):active { transform: translate(4px, 4px); box-shadow: 0 0 0 var(--shadow-ink); }
   .pip-buzz:disabled { opacity: var(--buzzer-fade); cursor: default; box-shadow: 3px 3px 0 var(--shadow-ink); }
   .pip-code { font-size: .7rem; letter-spacing: .12em; color: var(--muted); }
+  .pip-note { font-size: .8rem; font-weight: 700; text-align: center; max-width: 100%; overflow: hidden;
+              text-overflow: ellipsis; white-space: nowrap; }
   .pip-buzz { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; }
   .pip-sub { font-size: .62rem; font-weight: 500; letter-spacing: 0; text-transform: none; opacity: .75; }
   .pip-sub:empty { display: none; }
@@ -765,7 +767,7 @@ async function openPip() {
   wrap.className = 'pip';
   const phase = Object.assign(d.createElement('div'), { id: 'pip-phase', className: 'pip-phase' });
   const btn = Object.assign(d.createElement('button'), { id: 'pip-buzz', className: 'pip-buzz' });
-  const label = Object.assign(d.createElement('div'), { className: 'pip-code', textContent: `Room ${code}` });
+  const label = Object.assign(d.createElement('div'), { id: 'pip-code', className: 'pip-code', textContent: `Room ${code}` });
   wrap.append(phase, btn, label);
   d.body.append(wrap);
 
@@ -779,6 +781,7 @@ async function openPip() {
   pipWin.addEventListener('blur', renderPipLabel);
   pipWin.addEventListener('pagehide', () => { pipWin = null; renderPipButton(); });
   renderPip();
+  renderPipNote();
   renderPipButton();
 }
 
@@ -900,6 +903,7 @@ function applyState(s) {
   renderPlayers(s);
   renderMassinger(s);
   renderScoresheet(s);
+  renderPlayerNote(s);
   renderErrata(s);
   renderProtests(s);
   renderAnswers(s);
@@ -968,16 +972,20 @@ function showRuling(buzz, sheet, ruledQuestion) {
   const mine = me && (me.displayName || me.name) === buzz.player;
   const who = mine ? 'You' : (buzz.player || sheet.teams?.[buzz.team]?.name || 'Someone');
   const points = buzz.points > 0 ? `+${buzz.points}` : buzz.points < 0 ? `−${Math.abs(buzz.points)}` : '';
+  // "6 words out of power", when the room shows it (a correct answer only).
+  const missed = correct && buzz.missed
+    ? `${buzz.missed.words} word${buzz.missed.words === 1 ? '' : 's'} out of ${buzz.missed.tier}` : '';
   const mark = el('span', { className: 'rt-mark' }, correct ? '✓' : '✗');
   mark.setAttribute('aria-hidden', 'true');
+  const line = el('span', { className: 'rt-line' });
+  line.append(mark, el('span', { className: 'rt-who' }, who), points ? el('span', { className: 'rt-points' }, points) : '');
   box.replaceChildren(
-    mark,
-    el('span', { className: 'rt-who' }, who),
-    points ? el('span', { className: 'rt-points' }, points) : ''
+    line,
+    missed ? el('span', { className: 'rt-missed' }, missed) : ''
   );
-  box.setAttribute('aria-label', `${who} ${correct ? 'correct' : 'wrong'}${points ? ', ' + points : ''}`);
+  box.setAttribute('aria-label', `${who} ${correct ? 'correct' : 'wrong'}${points ? ', ' + points : ''}${missed ? ', ' + missed : ''}`);
   const tier = buzzTier(buzz.points, getValueOf(sheet));
-  box.className = `ruling-toast ${correct ? 'rt-correct' : 'rt-wrong'}${tier === 'power' || tier === 'superpower' ? ' rt-' + tier : ''}`;
+  box.className = `ruling-toast ${correct ? 'rt-correct' : 'rt-wrong'}${tier === 'power' || tier === 'superpower' ? ' rt-' + tier : ''}${missed ? ' rt-two' : ''}`;
   // Restart the animation even when the same kind of ruling lands twice running.
   void box.offsetWidth;
   box.classList.add('rt-show');
@@ -2010,6 +2018,29 @@ $('#spectator-join').addEventListener('click', () => {
   showGate('player');
   $('#gate-msg').textContent = '';
 });
+
+// --- a tossup's note to players -------------------------------------------------
+// "Description acceptable.", kept up while the tossup is read. The server sends
+// it only once the moderator has shown it, and takes it away with the tossup.
+function renderPlayerNote(s) {
+  const el = $('#player-note');
+  const text = s.playerNote?.text || '';
+  if (el && el.dataset.note !== text) {
+    el.dataset.note = text;
+    const label = Object.assign(document.createElement('span'), { className: 'player-note-label', textContent: 'Note ' });
+    el.replaceChildren(...(text ? [label, document.createTextNode(text)] : []));
+  }
+  renderPipNote();
+}
+// The popped-out buzzer has one line to spare: the note takes the room code's.
+function renderPipNote() {
+  const line = pipWin?.document?.getElementById('pip-code');
+  if (!line) return;
+  const text = state.snapshot?.playerNote?.text || '';
+  line.className = text ? 'pip-note' : 'pip-code';
+  line.textContent = text || `Room ${code}`;
+  line.title = text;
+}
 
 // --- a player's errata ---------------------------------------------------------
 // When the tournament lets players flag errata: one tap flags the question

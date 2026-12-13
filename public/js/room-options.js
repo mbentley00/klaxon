@@ -90,6 +90,8 @@ if (!(staffToken || sessionToken)) {
   $('#ro-grace').onchange = (e) => set({ answerGraceSeconds: Number(e.target.value) });
   $('#ro-chat').onchange = (e) => set({ chat: e.target.checked });
   $('#ro-listed').onchange = (e) => set({ listed: e.target.checked });
+  $('#ro-notes').onchange = (e) => set({ playerNotes: e.target.checked });
+  $('#ro-power-margin').onchange = (e) => set({ powerMargin: e.target.checked });
   $('#ro-evening').onchange = (e) => set({ eveningTotals: e.target.checked });
 }
 
@@ -125,6 +127,12 @@ function render(s) {
   if (document.activeElement !== $('#ro-secs')) $('#ro-secs').value = st.answerSeconds ?? 7;
   if (document.activeElement !== $('#ro-grace')) $('#ro-grace').value = st.answerGraceSeconds ?? 2;
   $('#ro-chat').checked = s.chatOn ?? !!st.shootout;
+  // From MODAQ's packet, and the director's choice in a tournament.
+  $('#ro-notes').checked = !!st.playerNotes;
+  $('#ro-power-margin').checked = !!st.powerMargin;
+  for (const id of ['#ro-notes-row', '#ro-power-margin-row']) {
+    $(id).classList.toggle('hidden', !st.modaqMode || !!st.scoreSheet || !!s.tournamentCode);
+  }
   $('#ro-listed').checked = !!(s.listed ?? st.listed);
   // A practice room's evening totals: MODAQ team rooms outside a tournament
   // (a shootout's leaderboard carries on its own).

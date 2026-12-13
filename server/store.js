@@ -197,6 +197,8 @@ export function hydrate({ tournaments: tournamentRecords = [], rooms: roomRecord
       playtest: t.playtest === true,
       showQuestions: t.showQuestions === true,
       playerErrata: t.playerErrata === true,
+      playerNotes: t.playerNotes === true,
+      powerMargin: t.powerMargin === true,
       questionLag: clampNum(t.questionLag, 0, 20, DEFAULT_QUESTION_LAG)
     });
   }
@@ -299,6 +301,11 @@ export function createRoom({ name, tournamentCode = null, settings = {} }) {
       // A practice evening: players see a running total across the packets
       // read in this room (see eveningSummary). Off unless asked for.
       eveningTotals: eff.eveningTotals === true,
+      // Players see a tossup's note to players, once the moderator shows it.
+      // A tournament's rooms follow the tournament instead (see playerNotesOn).
+      playerNotes: eff.playerNotes === true,
+      // A correct answer pops up with how far out of power it was. Same rule.
+      powerMargin: eff.powerMargin === true,
       // The room has a chat. Its own choice now (off unless asked for); a
       // caller that doesn't say gets what a shootout always had.
       chat: typeof eff.chat === 'boolean' ? eff.chat : eff.shootout === true,
@@ -373,7 +380,7 @@ export function bucketForRoom(room) {
 }
 
 export function createTournament({ name, schedule = [], defaults = {}, format = {}, requireReaderAccounts = false, date = '', listed = false, playerScoresheet = true, scoresheetCategories = false, buzzPoints = false, playtest = false,
-  showQuestions = false, questionLag = DEFAULT_QUESTION_LAG, playerErrata = false }) {
+  showQuestions = false, questionLag = DEFAULT_QUESTION_LAG, playerErrata = false, playerNotes = false, powerMargin = false }) {
   let code;
   do { code = roomCode(5); } while (tournaments.has(code));
   const t = {
@@ -425,6 +432,12 @@ export function createTournament({ name, schedule = [], defaults = {}, format = 
     // Players can flag a question for errata and write it up (see
     // playerErrataOn). Off by default.
     playerErrata: playerErrata === true,
+    // Players see a tossup's note to players while it's read, once the
+    // moderator shows it (see playerNotesOn). Off by default.
+    playerNotes: playerNotes === true,
+    // A correct answer's pop-up says how many words out of power (or
+    // superpower) the buzz was (see powerMarginOn). Off by default.
+    powerMargin: powerMargin === true,
     // How many questions BEHIND the room the text runs. The reveal gate
     // already refuses to release a cycle the room hasn't finished; the lag is
     // a second margin on top, for the room where someone is a question behind
@@ -838,6 +851,86 @@ export function setPlayerErrata(tournament, enabled) {
   persistTournament(tournament);
   return tournament.playerErrata;
 }
+// --- notes to players -------------------------------------------------------
+// "Description acceptable.", "Two answers required.": the note at the start of
+// a tossup, kept on the players' screens while that tossup is read. MODAQ's
+// page finds it (src/parser/PlayerNote.ts there) and the moderator presses
+// Show on each one; nothing reaches players before that. The tournament's
+// choice in its rooms, the room's own elsewhere. Off by default.
+export function setPlayerNotes(tournament, enabled) {
+  tournament.playerNotes = enabled === true;
+  persistTournament(tournament);
+  return tournament.playerNotes;
+}
+export function playerNotesOn(room) {
+  if (!room?.settings.modaqMode || room.settings.scoreSheet) return false;
+  const t = room.tournamentCode ? tournaments.get(room.tournamentCode) : null;
+  return t ? t.playerNotes === true : room.settings.playerNotes === true;
+}
+// The page never offers a note from a question that has a note to the
+// moderator. Refused here too, whatever sent it.
+const MODERATOR_NOTE = /\bmoderators?\b|\bnotes?\s*(?:to|for)\b[^.:]{0,60}\b(?:mods?|readers?|quiz ?masters?|hosts?|staff)\b|\b(?:mod|reader)(?:['’]?s)?\s+notes?\b/i;
+export function showPlayerNote(room, question, text) {
+  if (!playerNotesOn(room)) return { error: 'disabled' };
+  const n = Math.floor(Number(question));
+  const note = typeof text === 'string' ? text.replace(/\s+/g, ' ').trim() : '';
+  if (!(n >= 1) || !note || note.length > 240) return { error: 'bad_note' };
+  if (MODERATOR_NOTE.test(note)) return { error: 'moderator_note' };
+  room.playerNote = { question: n, text: note };
+  return { ok: true };
+}
+export function hidePlayerNote(room) {
+  room.playerNote = null;
+}
+// MODAQ's game, on every update: a note goes with its question, and a tossup
+// that was answered, or that every team missed, is over. (An undo brings the
+// note back.)
+export function playerNoteFromGame(room, match) {
+  const question = room.modaqQuestion || 0;
+  if (room.playerNote && room.playerNote.question !== question) room.playerNote = null;
+  const q = Array.isArray(match?.match_questions)
+    ? match.match_questions.find((x) => Number(x?.question_number) === question) : null;
+  const got = (Array.isArray(q?.buzzes) ? q.buzzes : []).some((b) => Number(b?.result?.value) > 0);
+  const teams = Array.isArray(match?.match_teams) ? match.match_teams.length : 0;
+  room.tossupOver = got || (teams > 0 && (room.teamLockout?.teams.length || 0) >= teams);
+}
+// What's on the players' screens now. Held back until MODAQ's update says the
+// room is on that question (the moderator can press Show just before it lands).
+function livePlayerNote(room) {
+  const note = room.playerNote;
+  if (!note || !playerNotesOn(room)) return null;
+  if (note.question !== (room.modaqQuestion || 0) || room.tossupOver || bonusTeam(room)) return null;
+  return { question: note.question, text: note.text };
+}
+
+// --- words out of power ------------------------------------------------------
+// "6 words out of power" under a correct answer's pop-up on the players' pages.
+// MODAQ's page counts them (Tossup.getMissedPower there); the tournament's
+// choice in its rooms, the room's own elsewhere.
+export function setPowerMargin(tournament, enabled) {
+  tournament.powerMargin = enabled === true;
+  persistTournament(tournament);
+  return tournament.powerMargin;
+}
+export function powerMarginOn(room) {
+  if (!room?.settings.modaqMode || room.settings.scoreSheet) return false;
+  const t = room.tournamentCode ? tournaments.get(room.tournamentCode) : null;
+  return t ? t.powerMargin === true : room.settings.powerMargin === true;
+}
+// Onto the correct buzz of the question being read and the one before: the
+// only two a page still announces (see announceRuling in room.js).
+export function addPowerMargins(room, missedPowers) {
+  const sheet = room.scoresheet;
+  if (!sheet || !Array.isArray(missedPowers) || !powerMarginOn(room)) return;
+  for (const row of sheet.rows.filter((r) => r.n >= sheet.current - 1)) {
+    const missed = missedPowers.find((m) => Number(m?.cycle) === row.n);
+    const buzz = row.buzzes.find((b) => b.points > 0);
+    const words = Math.floor(Number(missed?.words));
+    if (!buzz || !(words >= 1 && words < 1000)) continue;
+    buzz.missed = { tier: missed.tier === 'superpower' ? 'superpower' : 'power', words };
+  }
+}
+
 export function playerErrataOn(room) {
   const t = room?.tournamentCode ? tournaments.get(room.tournamentCode) : null;
   return !!t && t.playerErrata === true && !room.settings.shootout;
@@ -1426,6 +1519,7 @@ export function startSeats(room, teams) {
   room.sitOut = out;
   room.lineupActive = null;
   room.modaqQuestion = 0;
+  room.playerNote = null;
   for (const m of room.members.values()) { delete m.enterFrom; delete m.arrivedQ; }
   // Browsers whose shared player has left the room.
   for (const [device, id] of room.deviceSeat || []) if (!room.members.has(id)) room.deviceSeat.delete(device);
@@ -2167,6 +2261,8 @@ export function setOptions(room, opts = {}) {
   if (typeof opts.shootoutCarry === 'boolean') room.settings.shootoutCarry = opts.shootoutCarry;
   if (typeof opts.shootoutAutoAdd === 'boolean') room.settings.shootoutAutoAdd = opts.shootoutAutoAdd;
   if (typeof opts.eveningTotals === 'boolean') room.settings.eveningTotals = opts.eveningTotals;
+  if (typeof opts.playerNotes === 'boolean') room.settings.playerNotes = opts.playerNotes;
+  if (typeof opts.powerMargin === 'boolean') room.settings.powerMargin = opts.powerMargin;
   if (typeof opts.chat === 'boolean') room.settings.chat = opts.chat;
   if (typeof opts.shootout === 'boolean') {
     room.settings.shootout = opts.shootout;
@@ -2434,6 +2530,9 @@ export function publicState(room) {
     // Players can flag questions for errata (null when the tournament hasn't
     // turned it on): see playerErrataInfo.
     errata: playerErrataOn(room) ? playerErrataInfo(room) : null,
+    // Whether the room shows notes to players, and the one to show now.
+    playerNotes: playerNotesOn(room),
+    playerNote: livePlayerNote(room),
     // The tail of it: the whole log would ride in every broadcast, and a buzz
     // causes one. The moderator's export reads the rest (see chatTranscript).
     chat: chatOn(room) ? shootout.messages(room) : [],
@@ -2689,6 +2788,7 @@ const OPTION_LABELS = {
   queueMode: 'buzzer queue', allowWithdraw: 'withdrawals', autoClear: 'auto-clear',
   typedAnswers: 'typed answers', lockedAnswers: 'committed answers',
   requireTeam: 'team required', playerAlerts: 'player alerts',
+  playerNotes: 'notes to players', powerMargin: 'words out of power',
   modaqMode: 'MODAQ', modaqLite: 'MODAQ lite', shootout: 'shootout'
 };
 

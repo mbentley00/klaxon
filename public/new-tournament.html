@@ -86,6 +86,10 @@
         <option value="10/-5">10 / −5 (no powers)</option>
       </select>
       <label class="toggle"><input type="checkbox" id="so-bonuses" /> Read bonuses too</label>
+      <label class="toggle"><input type="checkbox" id="so-player-notes" />
+        <span>Show players a tossup’s note, such as “Description acceptable” <span class="hint">The moderator confirms each one.</span></span></label>
+      <label class="toggle" id="so-power-margin-row"><input type="checkbox" id="so-power-margin" />
+        <span>On a correct answer, show players how many words out of power the buzz was</span></label>
       <label class="select-label" for="so-notes">Notes for the players <span class="optional">optional</span></label>
       <textarea id="so-notes" class="field" rows="3" maxlength="2000"
         placeholder="e.g. what you're playtesting"></textarea>
@@ -110,6 +114,10 @@
         <input type="number" id="fmt-question-lag" value="2" min="0" max="20" style="width:5em" />
       </div>
       <label class="toggle"><input type="checkbox" id="fmt-player-errata" /> Players can flag errata</label>
+      <label class="toggle"><input type="checkbox" id="fmt-player-notes" />
+        <span>Show players a tossup’s note, such as “Description acceptable” <span class="hint">MODAQ only. The moderator confirms each one.</span></span></label>
+      <label class="toggle" id="fmt-power-margin-row"><input type="checkbox" id="fmt-power-margin" />
+        <span>On a correct answer, show players how many words out of power the buzz was <span class="hint">MODAQ only.</span></span></label>
       <!-- Playtest mode is hidden for now (the checkbox stays, unticked, for new-tournament.js). -->
       <label class="toggle hidden"><input type="checkbox" id="fmt-playtest" /> Playtest: show answer lines after each
         cycle and collect feedback</label>

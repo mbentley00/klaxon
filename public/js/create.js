@@ -62,6 +62,8 @@ function sync() {
   $('#opt-locked-row').classList.toggle('hidden', !(typed.checked && queue.checked));
   // Evening totals come from MODAQ's scoresheet; a shootout carries its own.
   $('#opt-evening-set').classList.toggle('hidden', shootout || !useModaq.checked);
+  // The notes and the power mark come from MODAQ's packet, which the scoresheet doesn't have.
+  $('#opt-notes-set').classList.toggle('hidden', scoring() !== 'modaq');
   $('#no-account-warn').classList.toggle('hidden', !useModaq.checked || signedIn);
 }
 
@@ -104,6 +106,8 @@ $('#create-form').addEventListener('submit', async (e) => {
       lockedAnswers: typed.checked && q && $('#opt-locked').checked,
       listed: $('#opt-listed').checked,
       chat: $('#opt-chat').checked,
+      playerNotes: modaq && !sheet && $('#opt-player-notes').checked,
+      powerMargin: modaq && !sheet && $('#opt-power-margin').checked,
       // A shootout's leaderboard is its own evening total (shootoutCarry).
       eveningTotals: modaq && !shootout && $('#opt-evening').checked
     };
