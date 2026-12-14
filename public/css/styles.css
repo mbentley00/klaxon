@@ -1925,3 +1925,17 @@ body.signin-wait main > :not(#signin-gate):not(#signin-checking) { display: none
 .grouping-table th, .grouping-table td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--soft); }
 .grouping-table th { font-size: .8rem; color: var(--muted); }
 .grouping-table select { min-height: 34px; padding: .25em .5em; }
+
+/* --- the director console's Gameday tab (gameday-console.js) --- */
+.gameday-root { display: grid; gap: 16px; }
+.gd-link { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 18px; align-items: center; }
+.gd-qr { aspect-ratio: 1; background: #fff; border: 2px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.gd-qr svg { display: block; width: 100%; height: 100%; }
+.gd-round { padding: 10px 0; border-bottom: 1px solid var(--soft); }
+.gd-round-head { display: flex; align-items: center; gap: 12px; margin-bottom: 6px; }
+.gd-round-head input { width: auto; }
+.gd-game { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; align-items: center; padding: 4px 0; }
+.gd-post { flex-wrap: nowrap; }
+.gd-push { margin: 14px 0; }
+.gd-push select, .gd-push input { width: auto; }
+@media (max-width: 560px) { .gd-link { grid-template-columns: minmax(0, 1fr); } .gd-qr { width: 220px; } }

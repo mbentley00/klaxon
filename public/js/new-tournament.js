@@ -235,6 +235,7 @@ async function startEditing() {
     $('#fmt-player-errata').checked = t.playerErrata === true;
     $('#fmt-player-notes').checked = t.playerNotes === true;
     $('#fmt-power-margin').checked = t.powerMargin === true;
+    $('#fmt-gameday').checked = t.gameday === true;
     showMargin();
     $('#fmt-buzz-points').checked = t.buzzPoints === true;
     $('#fmt-swiss').checked = f.swiss === true;
@@ -348,7 +349,8 @@ function teamSettings() {
     questionLag: Number($('#fmt-question-lag').value),
     playerErrata: $('#fmt-player-errata').checked,
     playerNotes: $('#fmt-player-notes').checked,
-    powerMargin: $('#fmt-power-margin').checked
+    powerMargin: $('#fmt-power-margin').checked,
+    gameday: $('#fmt-gameday').checked
   };
 }
 

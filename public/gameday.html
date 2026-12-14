@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#f3efe6" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <script src="/js/theme.js"></script>
+  <link rel="icon" href="/favicon.ico?v=2" sizes="48x48" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png?v=2" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png?v=2" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=2" />
+  <title>Team phone — Klaxon</title>
+  <link rel="preload" href="/fonts/bricolage-800.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="stylesheet" href="/css/fonts.css" />
+  <link rel="stylesheet" href="/css/styles.css" />
+  <link rel="stylesheet" href="/css/gameday.css" />
+</head>
+<body class="gameday">
+  <main id="gd">
+    <!-- Choosing the team -->
+    <section id="gd-setup" class="gd-view hidden">
+      <div class="gd-top"><b id="gd-name">Klaxon</b><span data-theme-toggle-slot></span></div>
+      <div class="gd-body">
+        <div>
+          <h1>Which team is this phone for?</h1>
+          <p>It follows your team from room to room all day.</p>
+        </div>
+        <p id="gd-setup-msg" class="msg" role="status"></p>
+        <ul id="gd-teams"></ul>
+        <p class="hint">Turn on Do Not Disturb and plug in if you can. The screen stays on.</p>
+      </div>
+    </section>
+    <!-- Filled in by gameday.js -->
+    <section id="gd-live" class="gd-view hidden"></section>
+    <div id="gd-sheet" class="gd-sheet hidden" role="dialog" aria-modal="true" aria-labelledby="gd-sheet-title"></div>
+    <p id="gd-offline" class="gd-offline hidden" role="status">Reconnecting…</p>
+    <p id="gd-stop" class="gd-stop">Loading…</p>
+  </main>
+  <script src="/socket.io/socket.io.js"></script>
+  <script type="module" src="/js/gameday.js"></script>
+</body>
+</html>

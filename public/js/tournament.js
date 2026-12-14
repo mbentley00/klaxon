@@ -2,6 +2,7 @@ import { api, remember, recall, readFileText, $, el } from './util.js';
 import { parseSpreadsheet, teamsFromRoster, mergeTeams, checkTeams, toStoredRoster, toYellowFruitQbj } from './roster-parse.js';
 import { renderApiAccess } from './api-access.js';
 import { mountSwiss } from './swiss-console.js';
+import { mountGameday } from './gameday-console.js';
 
 const code = location.pathname.split('/').pop().toUpperCase();
 $('#t-code').textContent = code;
@@ -44,7 +45,7 @@ const say = (t, ok = true) => { msg.textContent = t; msg.className = 'msg ' + (o
 // The console is organized into tabs (sections carry data-tab). Selection is
 // mirrored into the hash so a refresh stays on the same tab. Tab switching
 // uses style.display so the .hidden class (director gating) still wins.
-const TAB_NAMES = ['rooms', 'schedule', 'packets', 'results', 'stats', 'settings'];
+const TAB_NAMES = ['rooms', 'schedule', 'gameday', 'packets', 'results', 'stats', 'settings'];
 function initTabs() {
   const bar = $('#tabbar');
   const show = (name) => {
@@ -118,6 +119,16 @@ async function init() {
       $('#tabbar').classList.add('six');
       mountSwiss($('#swiss-root'), { code, directorToken });
     } else if ((location.hash || '') === '#schedule') {
+      document.querySelector('.tab[data-tab="rooms"]')?.click();
+    }
+    // Team phones: the Gameday tab, for the director, only when they're on.
+    if (t.gameday === true && t.format?.kind !== 'shootout' && directorToken) {
+      $('#tab-gameday').classList.remove('hidden');
+      $('#tabbar').classList.add('six');
+      const gameday = mountGameday($('#gameday-root'), { code, directorToken });
+      // Rooms, rosters and Swiss rounds change on the other tabs.
+      $('#tab-gameday').addEventListener('click', () => gameday.reload());
+    } else if ((location.hash || '') === '#gameday') {
       document.querySelector('.tab[data-tab="rooms"]')?.click();
     }
     // Merge any rooms that exist server-side but aren't in our local list

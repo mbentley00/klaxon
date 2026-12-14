@@ -33,6 +33,7 @@
     <nav class="tabbar" id="tabbar" role="tablist">
       <button class="tab" data-tab="rooms">Rooms</button>
       <button class="tab hidden" data-tab="schedule" id="tab-schedule">Schedule</button>
+      <button class="tab hidden" data-tab="gameday" id="tab-gameday">Gameday</button>
       <button class="tab" data-tab="packets">Packets &amp; roster</button>
       <button class="tab" data-tab="results">Game Data &amp; Protests</button>
       <button class="tab" data-tab="stats">Stats</button>
@@ -45,6 +46,9 @@
       <h3>Schedule · Swiss pairing</h3>
       <div id="swiss-root"><p class="hint">Loading…</p></div>
     </section>
+
+    <!-- Team phones (only when the tournament turns them on): gameday-console.js. -->
+    <section id="gameday-root" class="gameday-root" data-tab="gameday"></section>
 
     <!-- ============================== ROOMS ============================== -->
     <section class="panel" data-tab="rooms">

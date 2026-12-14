@@ -45,6 +45,10 @@ async function init() {
   $('#tp-body').classList.remove('hidden');
 
   $('#tp-stats').href = view.statsPath;
+  if (view.gamedayPath) {
+    $('#tp-gameday').href = view.gamedayPath;
+    $('#tp-gameday').classList.remove('hidden');
+  }
   const back = view.rooms.find((r) => r.code === fromRoom);
   if (back) {
     $('#tp-back-link').href = `/r/${back.code}`;

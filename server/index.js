@@ -34,6 +34,7 @@ import { buildYft } from './yft.js';
 import { parseQbjRoster } from './qbjroster.js';
 import { summarizeQbj, summarizeModaq } from './gamesummary.js';
 import * as gameEnd from './gameEnd.js';
+import * as gameday from './gameday.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -279,7 +280,8 @@ app.post('/api/tournaments', ah(async (req, res) => {
     questionLag: req.body?.questionLag,
     playerErrata: req.body?.playerErrata === true,
     playerNotes: req.body?.playerNotes === true,
-    powerMargin: req.body?.powerMargin === true
+    powerMargin: req.body?.powerMargin === true,
+    gameday: req.body?.gameday === true
   });
   // Whoever makes a tournament can read in it.
   await approveDirector(t, account);
@@ -609,7 +611,8 @@ app.get('/api/tournaments/:code', (req, res) => {
     questionLag: t.questionLag ?? 2,
     playerErrata: t.playerErrata === true,
     playerNotes: t.playerNotes === true,
-    powerMargin: t.powerMargin === true
+    powerMargin: t.powerMargin === true,
+    gameday: t.gameday === true
   });
 });
 
@@ -815,6 +818,7 @@ app.put('/api/tournaments/:code/schedule', (req, res) => {
     return res.status(403).json({ error: 'forbidden' });
   }
   const schedule = store.setSchedule(t, req.body?.schedule || []);
+  scheduleChanged(t);
   res.json({ schedule });
 });
 
@@ -855,8 +859,86 @@ app.get('/api/tournaments/:code/player-view', (req, res) => {
     schedule: t.schedule,
     rooms,
     statsPath: `/t/${t.code}/stats/standings`,
+    // The team phone page, for someone who came by the player link.
+    gamedayPath: gameday.on(t) && t.playerKey && String(req.query.key || '') === t.playerKey
+      ? `/tp/${t.code}/gameday?key=${t.playerKey}` : null,
   });
 });
+
+// --- gameday: team phones (see gameday.js) ----------------------------------
+// Let in by the player key, like the player landing page. Everything here is
+// refused while the director has gameday off.
+function gamedayOr(res, code, key) {
+  const t = tournamentOr(res, code); if (!t) return null;
+  if (!t.playerKey || String(key || '') !== t.playerKey) { res.status(403).json({ error: 'bad_key' }); return null; }
+  if (!gameday.on(t)) { res.status(403).json({ error: 'gameday_off' }); return null; }
+  return t;
+}
+async function gamedayTeams(t) {
+  let roster = [];
+  try {
+    const text = await artifacts.getRoster({ kind: 't', code: t.code });
+    if (text) roster = parseQbjRoster(text).teams;
+  } catch { /* no roster: the schedule's teams */ }
+  return gameday.teamList(t, roster);
+}
+// The teams a phone can be for, and which already have one.
+app.get('/api/tournaments/:code/gameday', ah(async (req, res) => {
+  const t = gamedayOr(res, req.params.code, req.query.key); if (!t) return;
+  const teams = await gamedayTeams(t);
+  res.json({ name: t.name, teams: teams.map((name) => ({ name, taken: !!gameday.phoneOf(t, name) })) });
+}));
+async function gamedayBetween(t, team) {
+  const [data, matches] = await Promise.all([
+    statsFor(t.code), artifacts.readAllExports({ kind: 't', code: t.code }).catch(() => [])
+  ]);
+  return gameday.betweenView(t, team, data?.stats || null, protestRows(matches));
+}
+app.get('/api/tournaments/:code/gameday/team', ah(async (req, res) => {
+  const t = gamedayOr(res, req.params.code, req.query.key); if (!t) return;
+  const team = gameday.findTeam(await gamedayTeams(t), req.query.team);
+  if (!team) return res.status(404).json({ error: 'no_team' });
+  res.set('Cache-Control', 'no-store').json(await gamedayBetween(t, team));
+}));
+
+// The director's side: the Gameday tab of the console.
+async function gamedayAdmin(t) {
+  const connected = new Set([...sock.values()].filter((ctx) => ctx.table?.code === t.code).map((ctx) => gameday.teamKey(ctx.table.team)));
+  return {
+    ...gameday.adminView(t, await gamedayTeams(t), connected),
+    url: `/tp/${t.code}/gameday?key=${store.ensurePlayerKey(t)}`
+  };
+}
+app.get('/api/tournaments/:code/gameday/admin', ah(async (req, res) => {
+  const t = tournamentOr(res, req.params.code); if (!t) return;
+  if (!directorOk(t, req.query.directorToken)) return res.status(403).json({ error: 'forbidden' });
+  res.json(await gamedayAdmin(t));
+}));
+// One route for what the tab does: each field is an action, all optional.
+app.post('/api/tournaments/:code/gameday/admin', ah(async (req, res) => {
+  const t = tournamentOr(res, req.params.code); if (!t) return;
+  const b = req.body || {};
+  if (!directorOk(t, b.directorToken)) return res.status(403).json({ error: 'forbidden' });
+  let out = { ok: true };
+  if (b.times && typeof b.times === 'object') gameday.setTimes(t, b.times);
+  if (b.places && typeof b.places === 'object') gameday.setPlaces(t, b.places);
+  if (b.push) out = gameday.pushTimes(t, b.push.round, b.push.minutes);
+  if (b.move) {
+    out = gameday.moveGame(t, b.move.round, b.move.teams, b.move.room);
+    if (out.ok) scheduleChanged(t, String(b.move.round));
+    for (const rc of out.rooms || []) { const room = store.getRoom(rc); if (room) emitState(room); }
+  }
+  if (typeof b.message === 'string') out = gameday.addMessage(t, b.message);
+  if (b.deleteMessage) gameday.deleteMessage(t, String(b.deleteMessage));
+  if (out.error) return res.status(400).json({ error: out.error });
+  gamedayNews(t);
+  res.json(await gamedayAdmin(t));
+}));
+// Every room's page, and the team phones, read the schedule again.
+function scheduleChanged(t, round) {
+  for (const rc of t.roomCodes) io.to(rc).emit('tournament_changed', { code: t.code, round });
+  gamedayNews(t);
+}
 
 // What each room is doing (round, tossup, pick/ban, finished), for the room
 // switcher on every room page. Public, like the room list: no scores, and it
@@ -1001,6 +1083,10 @@ app.patch('/api/tournaments/:code/settings', ah(async (req, res) => {
   // The rooms are sent their state below, with the name.
   if (typeof b.playerNotes === 'boolean') store.setPlayerNotes(t, b.playerNotes);
   if (typeof b.powerMargin === 'boolean') store.setPowerMargin(t, b.powerMargin);
+  if (typeof b.gameday === 'boolean' && b.gameday !== (t.gameday === true)) {
+    gameday.setOn(t, b.gameday);
+    gamedayNews(t);
+  }
   // Room names (blank: the room shows its code). Only this tournament's rooms.
   if (b.roomNames && typeof b.roomNames === 'object') {
     for (const [rc, name] of Object.entries(b.roomNames)) {
@@ -2056,7 +2142,7 @@ app.post('/api/tournaments/:code/swiss/publish', ah(async (req, res) => {
       }
     } catch (e) { console.error('swiss structure failed:', e); }
   }
-  for (const rc of t.roomCodes) io.to(rc).emit('tournament_changed', { code: t.code, round });
+  scheduleChanged(t, round);
   res.json({ ok: true, round: swissRoundView(await swissContext(t), round) });
 }));
 
@@ -2071,7 +2157,7 @@ app.post('/api/tournaments/:code/swiss/withdraw', ah(async (req, res) => {
   const view = swissRoundView(ctx, round);
   if (view.progress.started) return res.status(409).json({ error: 'started' });
   store.withdrawSwissRound(t, round);
-  for (const rc of t.roomCodes) io.to(rc).emit('tournament_changed', { code: t.code, round });
+  scheduleChanged(t, round);
   res.json({ ok: true });
 }));
 
@@ -2439,6 +2525,9 @@ async function syncRoomExport(room, { round, qbj, inProgress, currentQuestion, r
   // A final sync may complete its round; auto-release the next packet if the
   // director opted in (best-effort).
   if (inProgress !== true) {
+    // The teams' phones move on to what's next.
+    const t = room.tournamentCode ? store.getTournament(room.tournamentCode) : null;
+    if (gameday.on(t)) { gameday.clearHere(t, room.code, round); pushTables(room); gamedayNews(t); }
     try { await maybeAutoRelease(room, String(round ?? '')); } catch { /* ignore */ }
   }
   return saved;
@@ -3020,6 +3109,7 @@ app.get('/t/:code', (_req, res) => res.sendFile(path.join(publicDir, 'tournament
 app.get('/t/:code/join', (_req, res) => res.sendFile(path.join(publicDir, 'join.html')));
 
 // Player landing page for a whole tournament (content is key-gated by the API).
+app.get('/tp/:code/gameday', (_req, res) => res.sendFile(path.join(publicDir, 'gameday.html')));
 app.get('/tp/:code', (_req, res) => res.sendFile(path.join(publicDir, 'player-tournament.html')));
 
 // room.html serves any /r/CODE deep link
@@ -3211,10 +3301,35 @@ const stateEmits = new Map(); // room code -> { again, timer } while a window is
 
 function sendState(room) {
   io.to(room.code).emit('state', store.publicState(room));
+  pushTables(room);
   // The moderator's recent-buzzes list rides along, to staff only: it names
   // who cleared what. Every buzzer change ends in an emitState, so this is
   // the one place that keeps it current.
   emitToStaff(room.code, 'recent', store.recentActivity(room));
+}
+
+// --- team phones -------------------------------------------------------------
+// Each phone is sent its own team's match (null between matches), and only
+// when that changed. `gameday_news` says something it shows between matches
+// did: the page reads that again itself.
+function tableMatch(t, team) {
+  const room = gameday.matchRoom(t, team);
+  return room ? gameday.matchView(room, team) : null;
+}
+function pushTables(room) {
+  const t = room.tournamentCode ? store.getTournament(room.tournamentCode) : null;
+  if (!gameday.on(t)) return;
+  for (const [sid, ctx] of sock) {
+    if (ctx.table?.code !== t.code) continue;
+    const match = tableMatch(t, ctx.table.team);
+    const text = JSON.stringify(match);
+    if (text === ctx.table.sent) continue;
+    ctx.table.sent = text;
+    io.sockets.sockets.get(sid)?.emit('table_match', match);
+  }
+}
+function gamedayNews(t) {
+  io.to(`gameday:${t.code}`).emit('gameday_news', { on: gameday.on(t) });
 }
 
 // For presses that change nothing but the list (a locked buzzer being
@@ -4647,18 +4762,105 @@ io.on('connection', (socket) => {
     if (!room || !ctx.playerId) return ack?.({ error: 'no_room' });
     const actor = store.protestActor(room, ctx.playerId);
     if (!actor) return ack?.({ error: 'not_player' });
+    ack?.(lodgeProtest(room, actor, payload, store.activeTeams(room)));
+  });
+
+  // --- team phones (see gameday.js) --------------------------------------
+  // A phone on the table for one team. Not a member of any room: it holds the
+  // team, and is sent that team's match as it is played.
+  socket.on('table_join', async (payload, ack) => {
+    if (typeof ack !== 'function') return;
+    const t = store.getTournament(payload?.tournament);
+    if (!t || !t.playerKey || String(payload?.key || '') !== t.playerKey) return ack({ error: 'bad_key' });
+    if (!gameday.on(t)) return ack({ error: 'gameday_off' });
+    const team = gameday.findTeam(await gamedayTeams(t), payload?.team);
+    if (!team) return ack({ error: 'no_team' });
+    const phoneId = String(payload?.phoneId || '');
+    const res = gameday.claimPhone(t, team, phoneId, payload?.takeover === true);
+    if (res.error) return ack({ error: res.error });
+    const ctx = sock.get(socket.id);
+    if (!ctx) return;   // gone while the roster was read
+    // The phone this one replaced goes back to choosing a team.
+    if (res.replaced) {
+      for (const [sid, other] of sock) {
+        if (other.table?.code !== t.code || other.table.phoneId !== res.replaced) continue;
+        const sk = io.sockets.sockets.get(sid);
+        sk?.emit('table_replaced', { team });
+        sk?.leave(`gameday:${t.code}`);
+        other.table = null;
+      }
+    }
+    const match = tableMatch(t, team);
+    ctx.table = { code: t.code, team, phoneId, sent: JSON.stringify(match) };
+    socket.join(`gameday:${t.code}`);
+    ack({ ok: true, team, name: t.name, match });
+  });
+  socket.on('table_leave', (_payload, ack) => {
+    const table = sock.get(socket.id)?.table;
+    const t = table && store.getTournament(table.code);
+    if (t) {
+      gameday.releasePhone(t, table.team, table.phoneId);
+      for (const rc of gameday.setHere(t, table.team, null, false)) { const r = store.getRoom(rc); if (r) emitState(r); }
+      socket.leave(`gameday:${t.code}`);
+      sock.get(socket.id).table = null;
+    }
+    if (typeof ack === 'function') ack({ ok: true });
+  });
+  // The match this phone's team is playing, or the error it gets.
+  const atTable = (ack) => {
+    const table = sock.get(socket.id)?.table;
+    const t = table && store.getTournament(table.code);
+    if (!gameday.on(t)) { ack({ error: 'no_table' }); return null; }
+    const room = gameday.matchRoom(t, table.team);
+    const actor = room && gameday.actorFor(room, table.team);
+    if (!actor) { ack({ error: 'no_match' }); return null; }
+    return { team: table.team, room, actor };
+  };
+  socket.on('table_here', async (payload, ack) => {
+    if (typeof ack !== 'function') return;
+    const table = sock.get(socket.id)?.table;
+    const t = table && store.getTournament(table.code);
+    if (!gameday.on(t)) return ack({ error: 'no_table' });
+    const isHere = payload?.here === true;
+    const view = isHere ? await gamedayBetween(t, table.team) : null;
+    const row = view && view.next >= 0 ? view.rounds[view.next] : null;
+    if (isHere && !row?.room) return ack({ error: 'no_room' });
+    for (const rc of gameday.setHere(t, table.team, row, isHere)) { const r = store.getRoom(rc); if (r) emitState(r); }
+    ack({ ok: true });
+  });
+  socket.on('table_protest', (payload, ack) => {
+    if (typeof ack !== 'function') return;
+    const at = atTable(ack);
+    if (at) ack(lodgeProtest(at.room, at.actor, payload, at.room.scoresheet.teams.map((x) => x.name)));
+  });
+  socket.on('table_withdraw', (payload, ack) => {
+    if (typeof ack !== 'function') return;
+    const at = atTable(ack); if (!at) return;
+    const res = gameday.withdrawProtest(at.room, at.team, payload?.id);
+    if (res.error) return ack({ error: res.error });
+    emitState(at.room);
+    ack({ ok: true });
+  });
+  socket.on('table_statement', (payload, ack) => {
+    if (typeof ack !== 'function') return;
+    const at = atTable(ack);
+    if (at) ack(saveStatement(at.room, at.actor, payload));
+  });
+
+  // A protest, from a player or from a team's phone.
+  function lodgeProtest(room, actor, payload, teams) {
     // The player protests a ROW of the scoresheet, so what they are protesting
     // is never in doubt — but the row has to be one the room played, which the
     // server decides from the scoresheet it built itself.
     const which = store.protestableCycle(room, payload?.cycle);
-    if (which.error) return ack?.({ error: which.error });
+    if (which.error) return { error: which.error };
     // Tossup or bonus: asked only when the game has bonuses and this question's
     // bonus was read. Otherwise it can only be the tossup.
     const row = (room.scoresheet?.rows || []).find((r) => r.n === which.cycle);
     const bonusRead = !!room.scoresheet?.hasBonuses && !!row?.bonus;
     let part = 'tossup';
     if (bonusRead) {
-      if (payload?.part !== 'tossup' && payload?.part !== 'bonus') return ack?.({ error: 'no_part' });
+      if (payload?.part !== 'tossup' && payload?.part !== 'bonus') return { error: 'no_part' };
       part = payload.part;
     }
     const res = protests.lodge(room, actor, {
@@ -4666,9 +4868,9 @@ io.on('connection', (socket) => {
       part,
       round: room.modaqState?.round ?? room.sheet?.round ?? null,
       reason: payload?.reason,
-      teams: store.activeTeams(room)
+      teams
     });
-    if (res.error) return ack?.({ error: res.error });
+    if (res.error) return { error: res.error };
     emitToStaff(room.code, 'protest_lodged', { id: res.protest.id, byTeam: res.protest.byTeam,
       cycle: res.protest.cycle, part: res.protest.part, byName: res.protest.byName, reason: res.protest.reason });
     // A new protest, not the same one asked again.
@@ -4676,8 +4878,8 @@ io.on('connection', (socket) => {
       notifyDirectorsOfProtest(room, res.protest).catch((e) => console.warn('[email] protest notice failed:', e.message));
     }
     emitState(room);
-    ack?.({ ok: true, id: res.protest.id, existed: res.existed === true });
-  });
+    return { ok: true, id: res.protest.id, existed: res.existed === true };
+  }
 
   // A player's reasoning. Which way it argues is settled by who they are
   // (protests.sideFor) — they are only ever asked for the argument.
@@ -4687,13 +4889,16 @@ io.on('connection', (socket) => {
     if (!room || !ctx.playerId) return ack?.({ error: 'no_room' });
     const actor = store.protestActor(room, ctx.playerId);
     if (!actor) return ack?.({ error: 'not_player' });
+    ack?.(saveStatement(room, actor, payload));
+  });
+  function saveStatement(room, actor, payload) {
     const res = protests.addStatement(room, payload?.id, actor, payload?.text);
-    if (res.error) return ack?.({ error: res.error });
+    if (res.error) return { error: res.error };
     emitToStaff(room.code, 'protest_statement', { id: res.protest.id, side: res.statement.side,
       name: res.statement.name, team: res.statement.team });
     emitState(room);
-    ack?.({ ok: true, side: res.statement.side });
-  });
+    return { ok: true, side: res.statement.side };
+  }
 
   // --- shootout chat (see shootout.js) -----------------------------------
   // Nothing to do with answering, and gated on nothing in the game. In a room

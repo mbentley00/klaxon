@@ -199,6 +199,7 @@ export function hydrate({ tournaments: tournamentRecords = [], rooms: roomRecord
       playerErrata: t.playerErrata === true,
       playerNotes: t.playerNotes === true,
       powerMargin: t.powerMargin === true,
+      gameday: t.gameday === true,
       questionLag: clampNum(t.questionLag, 0, 20, DEFAULT_QUESTION_LAG)
     });
   }
@@ -380,7 +381,7 @@ export function bucketForRoom(room) {
 }
 
 export function createTournament({ name, schedule = [], defaults = {}, format = {}, requireReaderAccounts = false, date = '', listed = false, playerScoresheet = true, scoresheetCategories = false, buzzPoints = false, playtest = false,
-  showQuestions = false, questionLag = DEFAULT_QUESTION_LAG, playerErrata = false, playerNotes = false, powerMargin = false }) {
+  showQuestions = false, questionLag = DEFAULT_QUESTION_LAG, playerErrata = false, playerNotes = false, powerMargin = false, gameday = false }) {
   let code;
   do { code = roomCode(5); } while (tournaments.has(code));
   const t = {
@@ -438,6 +439,9 @@ export function createTournament({ name, schedule = [], defaults = {}, format = 
     // A correct answer's pop-up says how many words out of power (or
     // superpower) the buzz was (see powerMarginOn). Off by default.
     powerMargin: powerMargin === true,
+    // Team phones on the tables at an in-person tournament (see gameday.js).
+    // Off by default.
+    gameday: gameday === true,
     // How many questions BEHIND the room the text runs. The reveal gate
     // already refuses to release a cycle the room hasn't finished; the lag is
     // a second margin on top, for the room where someone is a question behind
@@ -896,7 +900,7 @@ export function playerNoteFromGame(room, match) {
 }
 // What's on the players' screens now. Held back until MODAQ's update says the
 // room is on that question (the moderator can press Show just before it lands).
-function livePlayerNote(room) {
+export function livePlayerNote(room) {
   const note = room.playerNote;
   if (!note || !playerNotesOn(room)) return null;
   if (note.question !== (room.modaqQuestion || 0) || room.tossupOver || bonusTeam(room)) return null;
@@ -2459,6 +2463,11 @@ export function teamLockedOut(room, member) {
   return !!team && lockedTeams(room).includes(team);
 }
 
+// Teams whose phones say they're in this room. gameday.js answers: it reads
+// rooms from this file, so it can't be imported here.
+let teamsHere = () => [];
+export const setTeamsHereSource = (fn) => { teamsHere = fn; };
+
 export function publicState(room) {
   const seats = seatStates(room);
   return {
@@ -2533,6 +2542,7 @@ export function publicState(room) {
     // Whether the room shows notes to players, and the one to show now.
     playerNotes: playerNotesOn(room),
     playerNote: livePlayerNote(room),
+    teamsHere: teamsHere(room),
     // The tail of it: the whole log would ride in every broadcast, and a buzz
     // causes one. The moderator's export reads the rest (see chatTranscript).
     chat: chatOn(room) ? shootout.messages(room) : [],
