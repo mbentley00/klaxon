@@ -169,20 +169,12 @@ export function mountFestivus(root, { code, directorToken }) {
     if (!media) {
       return el('label', { className: 'hint fv-points' }, 'Points ',
         el('select', { onchange: (e) => set(e.target.value) },
-          el('option', { value: '', selected: !cur }, `Tournament (${loaded.scheme})`),
-          ...TEXT_SCHEMES.map((sc) => el('option', { value: sc, selected: cur === sc }, sc))));
+          el('option', { value: '', selected: !cur }, `${loaded.scheme} (default)`),
+          ...TEXT_SCHEMES.filter((sc) => sc !== loaded.scheme).map((sc) => el('option', { value: sc, selected: cur === sc }, sc))));
     }
     return el('label', { className: 'hint fv-points' }, 'Points ',
-      el('input', { value: cur, placeholder: loaded.scheme, maxLength: 30, className: 'fv-pts', title: 'Like 10, or 20/10/-5. Empty: the tournament’s.',
+      el('input', { value: cur, placeholder: loaded.scheme, maxLength: 30, className: 'fv-pts', title: `Like 10, or 20/10/-5. Empty: ${loaded.scheme}.`,
         onchange: (e) => set(e.target.value.trim()) }));
-  }
-
-  function pointsPanel() {
-    const rows = el('div', { className: 'fv-media' }, ...loaded.rounds.map((r) => el('div', { className: 'fv-row' },
-      el('strong', {}, r), el('span', { className: 'hint' }, 'Read in MODAQ'), pointsControl(r, false))));
-    return panel('Points per packet',
-      el('p', { className: 'hint' }, 'Packets can score differently. Text packets use a scheme MODAQ reads; audio and visual packets (below) can use any values. Moderators can change the points for their own room too.'),
-      loaded.rounds.length ? rows : el('p', { className: 'hint' }, 'Upload text packets on the Packets tab.'));
   }
 
   function mediaPanel() {
@@ -234,7 +226,7 @@ export function mountFestivus(root, { code, directorToken }) {
     const mins = el('input', { type: 'number', value: 15, step: 5, className: 'fv-qs', title: 'Minutes (negative to bring forward)' });
     const packets = el('div', { className: 'fv-packets' });
     for (const p of s.packets) {
-      const sel = el('select', { onchange: (e) => { p.round = e.target.value; changed(); } },
+      const sel = el('select', { className: 'fv-packet-pick', ariaLabel: 'Packet', onchange: (e) => { p.round = e.target.value; changed(); } },
         ...packetNames().map((r) => el('option', { value: r, selected: r === p.round }, `${r}${kindOf(r) !== 'text' ? ` (${kindOf(r)})` : ''}`)));
       // Move a packet to another slot (it keeps its rooms where they're free).
       const others = day.slots.filter((x) => x !== s);
@@ -267,7 +259,7 @@ export function mountFestivus(root, { code, directorToken }) {
         } }),
         button('Link', (e) => copy(modLink(c), e.target), 'tiny ghost'))));
       packets.append(el('div', { className: 'fv-packet' },
-        el('div', { className: 'fv-row' }, ...kids(sel, el('span', { className: 'hint' }, KIND_LABEL[kindOf(p.round)]), rooms, moveTo,
+        el('div', { className: 'fv-row' }, ...kids(sel, el('span', { className: 'hint' }, KIND_LABEL[kindOf(p.round)]), pointsControl(p.round, kindOf(p.round) !== 'text'), rooms, moveTo,
           button('Remove', () => { s.packets = s.packets.filter((q) => q !== p); changed(); }, 'tiny ghost'))),
         ...kids(p.rooms.length ? mods : null)));
     }
@@ -302,7 +294,7 @@ export function mountFestivus(root, { code, directorToken }) {
     };
     const noRooms = !loaded.rooms.length && el('p', { className: 'msg bad' }, 'This tournament has no rooms yet. Add them on the Rooms tab.');
     return panel('Slots',
-      el('p', { className: 'hint' }, `Each slot runs its packets side by side. Tick a room for each one; tick two rooms to run a popular packet twice. Change anything at any time — a room keeps the packet it’s reading until its moderator moves on. Times are in your time zone (${ZONE}); players see them in theirs.`),
+      el('p', { className: 'hint' }, `Each slot runs its packets side by side. Tick a room for each one; tick two rooms to run a popular packet twice. Each packet’s points are beside it (MODAQ reads text packets as one of four schemes; audio and visual packets take any values), and moderators can change their own room’s. Change anything at any time — a room keeps the packet it’s reading until its moderator moves on. Times are in your time zone (${ZONE}); players see them in theirs.`),
       noRooms, list,
       el('div', { className: 'row' }, button('+ Slot', addSlot), button('Save the day', save, 'primary')),
       msg);
@@ -310,7 +302,7 @@ export function mountFestivus(root, { code, directorToken }) {
 
   function render() {
     if (!loaded || !day) return;
-    root.replaceChildren(...kids(saveBar(), nowPanel(), slotsPanel(), linksPanel(), mediaPanel(), pointsPanel()));
+    root.replaceChildren(...kids(saveBar(), nowPanel(), slotsPanel(), linksPanel(), mediaPanel()));
   }
 
   load();

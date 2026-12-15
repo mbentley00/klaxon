@@ -86,10 +86,22 @@ showLag();
 // scoresheet, which the pop-up is drawn from.
 const showMargin = () => {
   const powers = (scheme) => scheme.value !== '10/-5';
-  $('#so-power-margin-row').classList.toggle('hidden', !powers($('#so-scheme')));
+  $('#so-power-margin-row').classList.toggle('hidden', !powers($('#so-scheme')) && !$('#so-festivus').checked);
   $('#fmt-power-margin-row').classList.toggle('hidden', !powers($('#fmt-scheme')) || !$('#fmt-player-scoresheet').checked);
 };
 for (const id of ['#so-scheme', '#fmt-scheme', '#fmt-player-scoresheet']) $(id).addEventListener('change', showMargin);
+
+// A festivus day scores packet by packet (on the Day tab), and its boards show
+// the packet being played, so the one scoring choice and the carry-over
+// switch don't apply to it.
+function showFestivus() {
+  const on = $('#so-festivus').checked;
+  for (const x of document.querySelectorAll('.not-festivus')) x.classList.toggle('hidden', on);
+  for (const x of document.querySelectorAll('.festivus-only')) x.classList.toggle('hidden', !on);
+  // (Words out of power stays on offer: some packets will have powers.)
+  showMargin();
+}
+$('#so-festivus').addEventListener('change', showFestivus);
 showMargin();
 
 const massingerBox = $('#fmt-massinger');
@@ -118,6 +130,7 @@ if (new URLSearchParams(location.search).get('kind') === 'shootout') {
   document.querySelector('input[name=t-kind][value=shootout]').checked = true;
 }
 showKind();
+showFestivus();
 
 // The withdraw rule, as the room settings it comes down to (the same four the
 // shootout's own setup offers; see shootout.withdrawSettings on the server).
@@ -225,6 +238,7 @@ async function startEditing() {
     showCooldown();
     $('#so-scheme').value = f.tossupScheme || '15/10/-5';
     $('#so-bonuses').checked = f.hasBonuses === true;
+    showFestivus();
     $('#so-notes').value = f.notes || '';
     $('#so-player-notes').checked = t.playerNotes === true;
     $('#so-power-margin').checked = t.powerMargin === true;
