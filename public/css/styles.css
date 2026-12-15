@@ -299,7 +299,7 @@ a.room-code:hover { text-decoration: underline; }
 .phase.mine { color: var(--ok); }
 .phase.locked { color: var(--accent); }
 .phase.bonus { color: var(--ink); }
-/* A team game's "Jane Doe (Alpha) has the buzz": the line to read, so it is big. */
+/* A team game's "Jane Doe (Alpha) buzzed in": the line to read, so it is big. */
 .phase.big { font-size: 1.35rem; letter-spacing: .03em; text-transform: none; line-height: 1.25; }
 
 /* The buzzer: gray/paper when "Ready to Buzz", red when someone has buzzed. */
@@ -1939,3 +1939,72 @@ body.signin-wait main > :not(#signin-gate):not(#signin-checking) { display: none
 .gd-push { margin: 14px 0; }
 .gd-push select, .gd-push input { width: auto; }
 @media (max-width: 560px) { .gd-link { grid-template-columns: minmax(0, 1fr); } .gd-qr { width: 220px; } }
+
+/* ---- Festivus: the console's Day tab, the grid, the day page ---- */
+.fv-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0; }
+.fv-row input, .fv-row select { width: auto; }
+.fv-row .fv-slot-name { min-width: 12em; font-weight: 600; }
+.fv-qs { width: 5em !important; }
+.fv-slot { border: 1px solid var(--soft); border-radius: 10px; padding: 10px 12px; margin: 10px 0; }
+.fv-slot.fv-on, li.fv-on { background: var(--ok-bg); }
+.fv-packets { padding-left: 12px; border-left: 3px solid var(--soft); margin: 6px 0; }
+.fv-rooms { display: inline-flex; flex-wrap: wrap; gap: 4px 12px; }
+.fv-room { display: inline-flex; align-items: center; gap: 2px; font-size: .9rem; white-space: nowrap; }
+.fv-room input { width: auto; margin: 0; }
+
+.grid-main, .fv-main { max-width: 1200px; margin: 0 auto; padding: 16px; display: grid; gap: 16px; }
+.grid-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.grid-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px; }
+.grid-head h2 { margin: 0; }
+.grid-actions { margin-left: auto; display: flex; gap: 6px; }
+.grid-scroll, .fv-scroll { overflow-x: auto; }
+.grid-table, .fv-table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.grid-table th, .grid-table td { border: 1px solid var(--soft); padding: 0; text-align: center; min-width: 2.4em; }
+.grid-table thead th { padding: 4px 2px; font-size: .8rem; color: var(--muted); position: sticky; top: 0; background: var(--bg, inherit); }
+.grid-table .grid-player { text-align: left; padding: 4px 10px; white-space: nowrap; position: sticky; left: 0; background: var(--bg, inherit); min-width: 9em; }
+.grid-table .grid-total { font-weight: 700; padding: 4px 8px; }
+.grid-cell { width: 100%; min-width: 2.4em; height: 2.2em; border: 0; border-radius: 0; background: none; color: var(--ink); font-weight: 700; padding: 0; cursor: pointer; }
+.grid-cell:hover:not(:disabled) { background: var(--soft); }
+.grid-cell:focus-visible { outline: 3px solid var(--accent); outline-offset: -3px; }
+.grid-cell.pos { background: var(--ok-bg); }
+.grid-cell.neg { background: var(--bad-bg); color: var(--bad); }
+.grid-cell:disabled { cursor: default; }
+.grid-final .grid-table { opacity: .85; }
+.grid-add { display: flex; gap: 8px; margin-top: 10px; max-width: 420px; }
+.grid-here { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
+
+.fv-table th, .fv-table td { padding: 4px 10px; border-bottom: 1px solid var(--soft); text-align: right; white-space: nowrap; }
+.fv-table th[scope=row] { text-align: left; font-weight: 600; }
+.fv-table thead th { color: var(--muted); font-size: .85rem; cursor: default; }
+.fv-table thead th.fv-sort { cursor: pointer; user-select: none; }
+.fv-table thead th.desc::after { content: ' ↓'; }
+.fv-table thead th.asc::after { content: ' ↑'; }
+.fv-table tbody tr:first-child th, .fv-table tbody tr:first-child td { font-weight: 700; }
+.fv-packet-head { border-top: 1px solid var(--soft); padding-top: 8px; }
+.grid-table .grid-cell { box-shadow: none !important; transform: none !important; border: 0 !important; border-radius: 0 !important; margin: 0; }
+.fv-table thead th:nth-child(2) { text-align: left; }
+.fv-main > .msg:empty, .grid-main > .msg:empty { display: none; }
+.fv-savebar { position: sticky; top: 8px; z-index: 5; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 10px 14px; border: 2px solid var(--ink); border-radius: 10px; background: var(--warn-bg); }
+.fv-packet { padding: 4px 0; }
+.fv-packet + .fv-packet { border-top: 1px dashed var(--soft); }
+.fv-mods { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 2px 0 4px; }
+.fv-mod { display: inline-flex; align-items: center; gap: 6px; }
+.fv-mod input { width: 11em; padding: 4px 8px; }
+.fv-push { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
+.fv-link-actions { display: inline-flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+.buzzbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; margin: 10px 0; padding: 10px 14px;
+  border: 2px solid var(--soft); border-radius: 10px; }
+.buzzbar.live { border-color: var(--accent); background: var(--accent-bg); }
+.buzz-q { display: inline-flex; align-items: center; gap: 6px; }
+.buzz-who { display: flex; flex-direction: column; min-width: 14em; }
+.buzz-head { font-weight: 700; font-size: 1.1rem; }
+.buzz-rule { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+.buzz-rule kbd { font-size: .7rem; opacity: .7; }
+.grid-table thead th.grid-now { background: var(--accent-bg); color: var(--accent); cursor: pointer; }
+.grid-table thead th { cursor: pointer; }
+.grid-table .grid-cell.now:not(.pos):not(.neg) { background: var(--accent-bg); }
+.buzz-rule .primary kbd { color: inherit; background: transparent; border-color: currentColor; opacity: .85; }
+.grid-points { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0; }
+.grid-points input { width: 10em; padding: 4px 8px; }
+.fv-pts { width: 9em !important; }

@@ -110,6 +110,10 @@ function showKind() {
 }
 $('#t-require-accounts').addEventListener('change', (e) => { e.target.dataset.touched = '1'; });
 for (const r of document.querySelectorAll('input[name=t-kind]')) r.addEventListener('change', showKind);
+if (new URLSearchParams(location.search).get('kind') === 'festivus') {
+  document.querySelector('input[name=t-kind][value=shootout]').checked = true;
+  $('#so-festivus').checked = true;
+}
 if (new URLSearchParams(location.search).get('kind') === 'shootout') {
   document.querySelector('input[name=t-kind][value=shootout]').checked = true;
 }
@@ -211,6 +215,7 @@ async function startEditing() {
   $('#t-require-accounts').checked = t.requireReaderAccounts === true;
   $('#t-require-accounts').dataset.touched = '1';
   if (shootout) {
+    $('#so-festivus').checked = f.festivus === true;
     $('#so-carry').checked = d.shootoutCarry === true;
     $('#so-autoadd').checked = d.shootoutAutoAdd !== false;
     $('#so-typed').checked = d.typedAnswers === true;
@@ -300,7 +305,7 @@ async function saveEdits() {
     .map((i) => [i.dataset.room, i.value.trim()]));
   if (kind() === 'shootout') {
     body.defaults = shootoutDefaults();
-    body.format = { tossupScheme: $('#so-scheme').value, hasBonuses: $('#so-bonuses').checked, notes: $('#so-notes').value };
+    body.format = { tossupScheme: $('#so-scheme').value, hasBonuses: $('#so-bonuses').checked, notes: $('#so-notes').value, festivus: $('#so-festivus').checked };
     body.playerNotes = $('#so-player-notes').checked;
     body.powerMargin = $('#so-power-margin').checked;
   } else {
@@ -460,6 +465,7 @@ async function createShootout() {
     powerMargin: $('#so-power-margin').checked,
     format: {
       kind: 'shootout',
+      festivus: $('#so-festivus').checked,
       tossupScheme: $('#so-scheme').value,
       hasBonuses: $('#so-bonuses').checked,
       notes: $('#so-notes').value
@@ -471,11 +477,19 @@ async function createShootout() {
   });
   remember('directorToken:' + r.code, r.directorToken);
   const uploaded = await uploadPackets(r);
-  const room = await api('POST', '/api/rooms', { tournamentCode: r.code, name: 'Shootout', directorToken: r.directorToken });
-  remember('staffToken:' + room.code, room.readerToken);
-  remember('coReaderToken:' + room.code, room.coReaderToken);
+  // A festivus day runs two packets at once, so it starts with two rooms.
+  const day = $('#so-festivus').checked;
+  const names = day ? ['Room 1', 'Room 2'] : ['Shootout'];
+  const made = [];
+  for (const name of names) {
+    const room = await api('POST', '/api/rooms', { tournamentCode: r.code, name, directorToken: r.directorToken });
+    remember('staffToken:' + room.code, room.readerToken);
+    remember('coReaderToken:' + room.code, room.coReaderToken);
+    made.push(room.code);
+  }
   const note = uploaded ? ` Uploaded ${uploaded} packet${uploaded > 1 ? 's' : ''}, ready for the rooms.` : '';
-  say(`Shootout ${r.code} created with room ${room.code}.${note} Opening director console…`);
+  say(`Shootout ${r.code} created with room${made.length > 1 ? 's' : ''} ${made.join(' and ')}.${note} Opening director console…`);
+  if (day) return void (location.href = '/t/' + r.code + '#day');
   location.href = '/t/' + r.code;
 }
 

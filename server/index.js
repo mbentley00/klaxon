@@ -35,6 +35,7 @@ import { parseQbjRoster } from './qbjroster.js';
 import { summarizeQbj, summarizeModaq } from './gamesummary.js';
 import * as gameEnd from './gameEnd.js';
 import * as gameday from './gameday.js';
+import * as festivus from './festivus.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -858,7 +859,8 @@ app.get('/api/tournaments/:code/player-view', (req, res) => {
     links: t.links || { schedule: '', discord: '' },
     schedule: t.schedule,
     rooms,
-    statsPath: `/t/${t.code}/stats/standings`,
+    statsPath: festivus.on(t) ? `/t/${t.code}/day` : `/t/${t.code}/stats/standings`,
+    festivus: festivus.on(t),
     // The team phone page, for someone who came by the player link.
     gamedayPath: gameday.on(t) && t.playerKey && String(req.query.key || '') === t.playerKey
       ? `/tp/${t.code}/gameday?key=${t.playerKey}` : null,
@@ -2243,9 +2245,17 @@ app.get('/api/rooms/:code/packets', ah(async (req, res) => {
   if (!rounds) return res.status(403).json({ error: 'forbidden' });
   if (!(await readerAccessOk(room, reqSession(req)))) return res.status(403).json(ACCESS_DENIED);
   const list = await artifacts.listPackets(store.bucketForRoom(room));
-  const open = packetsAlwaysOpen(room.tournamentCode ? store.getTournament(room.tournamentCode) : null);
+  const t = room.tournamentCode ? store.getTournament(room.tournamentCode) : null;
+  const open = packetsAlwaysOpen(t);
   // A reader assigned to rounds sees only theirs.
-  const shown = list.filter((p) => (p.visible || open) && roundAllowed(rounds, p.round));
+  let shown = list.filter((p) => (p.visible || open) && roundAllowed(rounds, p.round));
+  // A festivus room with a plan reads the packets on it, in slot order,
+  // released or not (putting a packet on the day is releasing it to the room).
+  const plan = festivus.on(t) ? festivus.roomPlan(t, room.code).filter((x) => x.kind === 'text') : [];
+  if (plan.length) {
+    const byRound = new Map(list.map((p) => [p.round, p]));
+    shown = plan.map((x) => byRound.get(x.round)).filter((p) => p && roundAllowed(rounds, p.round));
+  }
   // Each round's file name, for the moderator to name the packet by in MODAQ
   // (a game's QBJ `packets` field), where the round has one.
   const sources = Object.fromEntries(shown.filter((p) => p.source).map((p) => [p.round, p.source]));
@@ -2285,7 +2295,8 @@ app.get('/api/rooms/:code/packets/:round', ah(async (req, res) => {
   if (!(await readerAccessOk(room, reqSession(req)))) return res.status(403).json(ACCESS_DENIED);
   const bucket = store.bucketForRoom(room);
   // Enforce visibility: a moderator can only fetch a round the director released.
-  const open = packetsAlwaysOpen(room.tournamentCode ? store.getTournament(room.tournamentCode) : null);
+  const tp = room.tournamentCode ? store.getTournament(room.tournamentCode) : null;
+  const open = packetsAlwaysOpen(tp) || (festivus.on(tp) && festivus.roomHasRound(tp, room.code, req.params.round));
   if (!open && !(await artifacts.isPacketVisible(bucket, req.params.round))) return res.status(404).json({ error: 'not_found' });
   const text = await artifacts.getPacket(bucket, req.params.round);
   if (text == null) return res.status(404).json({ error: 'not_found' });
@@ -2611,6 +2622,233 @@ app.get('/api/rooms/:code/shootout/export.zip', ah(async (req, res) => {
   res.type('application/zip').send(buildZip(files));
 }));
 
+// --- festivus: a day of shootout slots (see festivus.js) ---------------------
+
+store.setFestivusSource((room) => {
+  const t = store.getTournament(room.tournamentCode);
+  if (!festivus.on(t)) return null;
+  const info = festivus.roomNow(t, room.code);
+  // An audio or visual packet on now: where its grid has got to, and its
+  // scores (for the room's board; publicState takes them out again).
+  if (info.now && info.now.kind !== 'text') {
+    const grid = room.grids?.[info.now.round];
+    info.now.question = grid?.current || null;
+    info.now.scores = grid ? festivus.gridScores(grid) : {};
+  }
+  return info;
+});
+
+function festivusOr(res, code) {
+  const t = tournamentOr(res, code); if (!t) return null;
+  if (!festivus.on(t)) { res.status(404).json({ error: 'not_festivus' }); return null; }
+  return t;
+}
+const festivusDirector = (req, t) => (req.query.directorToken || req.body?.directorToken) === t.directorToken;
+
+// How a room handles a withdrawn buzz, as a session names it.
+function withdrawModeOf(settings = {}) {
+  if (settings.lockedAnswers) return 'typed';
+  if (settings.allowWithdraw === false) return 'none';
+  if (Number(settings.withdrawCooldown) > 0) return 'rationed';
+  return 'free';
+}
+
+/**
+ * Every room's shootout session follows the day: its text packets, in slot
+ * order, so the moderator opens MODAQ and reads (MODAQ skips its setup when a
+ * session has packets). Notes, scoring and the withdraw rule a session
+ * already has are kept; which packet is being read is kept by id.
+ */
+async function syncFestivusSessions(t) {
+  const bucket = { kind: 't', code: t.code };
+  const counts = new Map();
+  const info = async (round) => {
+    if (!counts.has(round)) {
+      counts.set(round, (async () => {
+        const text = await artifacts.getPacket(bucket, round);
+        if (text == null) return null;
+        const pk = JSON.parse(text);
+        return { tossups: Array.isArray(pk.tossups) ? pk.tossups.length : 0, bonuses: Array.isArray(pk.bonuses) ? pk.bonuses.length : 0 };
+      })().catch(() => null));
+    }
+    return counts.get(round);
+  };
+  for (const rc of t.roomCodes) {
+    const room = store.getRoom(rc);
+    if (!room || !room.settings.shootout) continue;
+    const packets = await festivus.sessionPackets(t, rc, info);
+    const prev = room.shootoutSession;
+    // The packet the room is reading stays in its list even if the day no
+    // longer has it there (a schedule changed mid-slot): taking it away would
+    // pull the game out from under the moderator. It goes first, so "next
+    // packet" is the first one of the new plan.
+    // A packet's scoring: the day's, unless the room's moderator changed it
+    // since the day last set it.
+    for (const p of packets) {
+      const was = prev?.packets.find((x) => x.id === p.id);
+      const day = p.scheme;
+      if (was?.scheme && was.dayScheme === day) p.scheme = was.scheme;
+      p.dayScheme = day;
+    }
+    const reading = prev?.current && prev.packets.find((p) => p.id === prev.current);
+    if (reading && !packets.some((p) => p.id === reading.id)) packets.unshift({ ...reading });
+    if (!packets.length && !prev) continue;
+    const same = prev && JSON.stringify(prev.packets) === JSON.stringify(packets);
+    if (same) continue;
+    store.setShootoutSession(room, {
+      name: prev?.name || t.name,
+      notes: prev ? prev.notes : t.format?.notes || '',
+      withdraw: prev?.withdraw || withdrawModeOf(room.settings),
+      withdrawCooldown: prev?.withdrawCooldown || room.settings.withdrawCooldown,
+      scoring: prev?.scoring || { scheme: t.format?.tossupScheme, bonuses: t.format?.hasBonuses === true },
+      packets,
+      current: prev?.current ?? null
+    });
+    emitState(room);
+  }
+}
+const emitTournamentRooms = (t) => {
+  for (const rc of t.roomCodes) { const r = store.getRoom(rc); if (r) emitState(r); }
+};
+
+async function textRoundsOf(t) {
+  return (await artifacts.listPackets({ kind: 't', code: t.code })).filter((p) => !p.tiebreaker).map((p) => p.round);
+}
+
+// The director's view: the day as stored, the packets it can use, the rooms.
+app.get('/api/tournaments/:code/festivus/admin', ah(async (req, res) => {
+  const t = festivusOr(res, req.params.code); if (!t) return;
+  if (!festivusDirector(req, t)) return res.status(403).json({ error: 'forbidden' });
+  res.json({
+    name: t.name,
+    day: festivus.data(t),
+    rounds: await textRoundsOf(t),
+    // With their moderator links: handing those out is the director's job here.
+    rooms: [...t.roomCodes].map((c) => store.getRoom(c)).filter(Boolean)
+      .map((r) => ({ code: r.code, name: r.name || '', readerToken: r.readerToken, coReaderToken: r.coReaderToken })),
+    scheme: t.format?.tossupScheme || '15/10/-5'
+  });
+}));
+
+// New moderator links for one room: whoever had the old ones (the morning's
+// moderator, a link that got posted in the wrong channel) is a moderator no
+// more. Screens open on an old link are sent back to the room as players;
+// moderators who are staff through an approved account are untouched.
+app.post('/api/tournaments/:code/rooms/:room/new-links', ah(async (req, res) => {
+  const t = tournamentOr(res, req.params.code); if (!t) return;
+  if (!directorOk(t, req.body?.directorToken)) return res.status(403).json({ error: 'forbidden' });
+  const rc = String(req.params.room || '').toUpperCase();
+  const room = t.roomCodes.has(rc) ? store.getRoom(rc) : null;
+  if (!room) return res.status(404).json({ error: 'no_room' });
+  const tokens = store.rotateStaffTokens(room);
+  for (const [sid, ctx] of sock) {
+    if (ctx.roomCode === room.code && ctx.staffRole && ctx.viaToken) {
+      const sk = io.sockets.sockets.get(sid);
+      // No tournament code: the page goes back to this room, not to the
+      // tournament's request-to-moderate page.
+      if (sk) { sk.emit('staff_revoked', { reason: 'new_link', tournamentCode: null }); sk.leave(room.code); }
+      ctx.roomCode = null; ctx.playerId = null; ctx.staffRole = null; ctx.staffRounds = null; ctx.packetOk = false;
+    }
+  }
+  emitState(room);
+  res.json({ ok: true, code: room.code, ...tokens });
+}));
+
+app.put('/api/tournaments/:code/festivus', ah(async (req, res) => {
+  const t = festivusOr(res, req.params.code); if (!t) return;
+  if (!festivusDirector(req, t)) return res.status(403).json({ error: 'forbidden' });
+  // What's on is Start/Stop's to change, never a save's: a console opened
+  // before the slot started would otherwise switch it off.
+  const { day, errors } = festivus.normalizeDay({ ...req.body?.day, current: festivus.data(t).current }, { textRounds: await textRoundsOf(t), roomCodes: [...t.roomCodes] });
+  if (errors.length) return res.status(400).json({ error: errors.join(' '), errors });
+  t.festivusData = day;
+  store.persistTournamentRecord(t);
+  await syncFestivusSessions(t);
+  emitTournamentRooms(t);
+  res.json({ ok: true, day });
+}));
+
+// What is on now: the players' "now playing", and where each room's moderator lands.
+app.post('/api/tournaments/:code/festivus/current', ah(async (req, res) => {
+  const t = festivusOr(res, req.params.code); if (!t) return;
+  if (!festivusDirector(req, t)) return res.status(403).json({ error: 'forbidden' });
+  const d = festivus.data(t);
+  const slot = req.body?.slot ?? null;
+  if (slot !== null && !d.slots.some((s) => s.id === slot)) return res.status(404).json({ error: 'no_slot' });
+  d.current = slot;
+  store.persistTournamentRecord(t);
+  // Packets uploaded or replaced since the day was saved reach the rooms too.
+  await syncFestivusSessions(t).catch((e) => console.error('festivus sync failed:', e));
+  emitTournamentRooms(t);
+  res.json({ ok: true, current: d.current });
+}));
+
+// Public, like any tournament's stats: the day, what's on, and the scores.
+async function festivusStats(t) {
+  const matches = await artifacts.readAllExports({ kind: 't', code: t.code }).catch(() => []);
+  const allRounds = (await artifacts.listPackets({ kind: 't', code: t.code }).catch(() => [])).map((p) => p.round);
+  return festivus.dayStats(t, matches, { allRounds });
+}
+app.get('/api/tournaments/:code/festivus', ah(async (req, res) => {
+  const t = festivusOr(res, req.params.code); if (!t) return;
+  const now = Date.now();
+  res.set('Cache-Control', 'no-store').json({
+    code: t.code, name: t.name, date: t.date || '',
+    links: t.links || { schedule: '', discord: '' },
+    day: festivus.publicDay(t, (c) => store.describeRoom(c)),
+    status: Object.fromEntries([...t.roomCodes].map((c) => store.getRoom(c)).filter(Boolean)
+      .map((r) => [r.code, { players: [...r.members.values()].filter((m) => m.role === 'player' && m.connected).length,
+        status: store.roomStatus(r, now) }])),
+    stats: await festivusStats(t)
+  });
+}));
+app.get('/api/tournaments/:code/festivus/stats.csv', ah(async (req, res) => {
+  const t = festivusOr(res, req.params.code); if (!t) return;
+  const slug = t.name.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'festivus';
+  res.setHeader('Content-Disposition', `attachment; filename="${slug}-${t.code}-stats.csv"`);
+  res.type('text/csv').send(festivus.statsCsv(await festivusStats(t), t.name));
+}));
+
+// The grid page's setup: the room's audio and visual packets and their grids.
+app.get('/api/rooms/:code/grid', ah(async (req, res) => {
+  const room = roomOr(res, req.params.code); if (!room) return;
+  const rounds = await roomRounds(room, reqToken(req), reqSession(req));
+  if (!rounds) return res.status(403).json({ error: 'forbidden' });
+  const t = room.tournamentCode ? store.getTournament(room.tournamentCode) : null;
+  if (!festivus.on(t)) return res.status(404).json({ error: 'not_festivus' });
+  const d = festivus.data(t);
+  const packets = festivus.roomPlan(t, room.code)
+    .filter((p) => p.kind !== 'text' && roundAllowed(rounds, p.round))
+    .map((p) => ({ round: p.round, kind: p.kind, questions: d.media[p.round]?.questions || 0, slot: p.slotName, grid: room.grids?.[p.round] || null,
+      // The packet's points as the day sets them; the grid may have its own.
+      values: festivus.parseValues(festivus.schemeFor(t, p.round)) || festivus.gridValues(t.format?.tossupScheme) }));
+  res.json({
+    room: { code: room.code, name: room.name },
+    tournament: { code: t.code, name: t.name },
+    now: festivus.roomNow(t, room.code)?.now || null,
+    packets
+  });
+}));
+
+async function saveFestivusGrid(room, round, input) {
+  const t = room.tournamentCode ? store.getTournament(room.tournamentCode) : null;
+  if (!festivus.on(t)) return { error: 'not_festivus' };
+  if (!festivus.roomHasRound(t, room.code, round) || !festivus.isMedia(t, round)) return { error: 'not_your_packet' };
+  const questions = festivus.data(t).media[round].questions;
+  const grid = festivus.normalizeGrid(input, questions);
+  room.grids ||= {};
+  room.grids[round] = grid;
+  // The room's own leaderboard counts it like a packet read there.
+  const id = festivus.packetIdForRound(round);
+  shootout.bankPacket(room, id, festivus.gridScores(grid));
+  store.persistRoomRecord(room);
+  const qbj = festivus.gridToQbj(grid, { round, questions });
+  const args = { round: id, qbj, inProgress: !grid.final, currentQuestion: questions, regulation: questions };
+  if (grid.final) await syncRoomExport(room, args);
+  else syncRoomExportLive(room, args).catch((e) => console.error('grid export failed:', e));
+  return { ok: true, round, grid };
+}
+
 app.get('/api/rooms/:code/errata', ah(async (req, res) => {
   const room = roomOr(res, req.params.code); if (!room) return;
   const rounds = await roomRounds(room, reqToken(req), reqSession(req));
@@ -2757,7 +2995,10 @@ const viewLink = (view) => (view
   ? (page, hash) => `${page}?view=${encodeURIComponent(view).replace(/'/g, '%27')}${hash ? '#' + hash : ''}`
   : servedLink);
 
-app.get('/t/:code/stats', (req, res) => res.redirect(`/t/${req.params.code}/stats/standings`));
+app.get('/t/:code/stats', (req, res) => {
+  const t = store.getTournament(req.params.code);
+  res.redirect(festivus.on(t) ? `/t/${t.code}/day` : `/t/${req.params.code}/stats/standings`);
+});
 
 app.get('/t/:code/stats/:page', ah(async (req, res) => {
   const page = req.params.page.replace(/\.html$/, '');
@@ -3117,6 +3358,8 @@ app.get('/r/:code', (_req, res) => res.sendFile(path.join(publicDir, 'room.html'
 // A room's settings on their own page (the MODAQ reader's "Room options").
 // Klaxon's own scoresheet: score a game without MODAQ (see scoresheet.js).
 app.get('/r/:code/score', (_req, res) => res.sendFile(path.join(publicDir, 'scoresheet.html')));
+app.get('/r/:code/grid', (_req, res) => res.sendFile(path.join(publicDir, 'grid.html')));
+app.get('/t/:code/day', (_req, res) => res.sendFile(path.join(publicDir, 'festivus.html')));
 app.get('/r/:code/options', (_req, res) => res.sendFile(path.join(publicDir, 'room-options.html')));
 
 // klaxonbuzz.com/CODE — the shortest possible link to hand a player. A room
@@ -4177,6 +4420,16 @@ io.on('connection', (socket) => {
       case 'next_buzz':
         store.nextBuzz(room, { by: store.memberName(room, ctx.playerId) });
         break;
+      // An accidental buzz: out of the queue at no cost, and the player may
+      // buzz again (see store.accidentalBuzz). Their own screen says so.
+      case 'accidental_buzz': {
+        const r = store.accidentalBuzz(room, payload?.playerId ?? null, { by: store.memberName(room, ctx.playerId) });
+        if (r.error) return ack?.(r);
+        for (const [sid, c] of sock) {
+          if (c.roomCode === room.code && c.playerId === r.playerId) io.sockets.sockets.get(sid)?.emit('accidental_buzz', {});
+        }
+        break;
+      }
       // Undo the last clear: the buzzes it dropped go back in the queue.
       case 'restore_buzzes': {
         const res = store.restoreCleared(room, payload?.id ?? null, { by: store.memberName(room, ctx.playerId) });
@@ -4598,6 +4851,16 @@ io.on('connection', (socket) => {
         if (r.error) return ack?.(r);
         emitToStaff(room.code, 'sheet_state', { sheet: room.sheet }, socket.id);
         return ack?.({ ok: true });
+      }
+      // An audio or visual packet's points, as the moderator marks them on
+      // the grid (see festivus.js). Every change goes up: the room's
+      // leaderboard moves with it, and the game is filed like any other.
+      case 'festivus_grid': {
+        const r = await saveFestivusGrid(room, String(payload?.round ?? ''), payload?.grid);
+        if (r.error) return ack?.(r);
+        emitToStaff(room.code, 'festivus_grid', { round: r.round, grid: r.grid }, socket.id);
+        emitState(room);
+        return ack?.({ ok: true, grid: r.grid });
       }
       case 'save_game': {
         if (payload.qbj == null) return ack?.({ error: 'missing_qbj' });

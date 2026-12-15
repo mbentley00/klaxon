@@ -18,6 +18,18 @@ const isStaffRole = (r) => STAFF.has(r);
 // browser for this room (whoever created it). Either way the address bar ends
 // up as the plain room link, which is what anyone copying it should share.
 // (A moderator signing in with an approved account still can, from the gate.)
+// ?as=player: someone who has moderated this room, here to play in it (a
+// festivus day, where moderators play the slots they don't read). The
+// browser stops joining this room as staff; the moderator link starts it
+// again.
+if (params.get('as') === 'player' && !urlToken) {
+  forget('staffRole:' + code);
+  if (STAFF.has(recall('role:' + code))) { forget('role:' + code); forget('joined:' + code); }
+  const keep = new URLSearchParams(location.search);
+  keep.delete('as');
+  const rest = keep.toString();
+  history.replaceState(null, '', `/r/${code}${rest ? '?' + rest : ''}`);
+}
 const roomToken = urlToken || recall('staffToken:' + code);
 if (isStaffRole(urlRole) && roomToken) {
   remember('staffRole:' + code, urlRole);
@@ -139,6 +151,8 @@ socket.on('rtt_echo', ackNow);
 // to their list of rounds, which says where they read and when.
 socket.on('staff_revoked', (info) => {
   forget('staffRole:' + code); forget('joined:' + code); forget('role:' + code);
+  // The director made new moderator links: this one is a player link now.
+  if (info?.reason === 'new_link') forget('staffToken:' + code);
   const t = info?.tournamentCode;
   location.replace(t ? `/t/${t}/join` : `/r/${code}`);
 });
@@ -644,6 +658,12 @@ function enterStage(snapshot) {
   // normal reader controls (buzzer options, invite links) from the MODAQ view.
   const plain = params.get('plain') === '1';
   // A room scored on Klaxon's own scoresheet sends its staff there instead.
+  // A festivus room whose packet on now is audio or visual is scored on the grid.
+  const fvNow = snapshot?.festivus?.now;
+  if (!plain && isStaffRole(state.role) && fvNow && fvNow.kind !== 'text') {
+    location.replace(`/r/${code}/grid`);
+    return;
+  }
   if (!plain && isStaffRole(state.role) && snapshot?.settings?.scoreSheet) {
     location.replace(`/r/${code}/score`);
     return;
@@ -857,6 +877,11 @@ socket.on('tournament_changed', ({ code: tcode } = {}) => {
   if (!tc) return;
   state.tournament = null;
   loadTournament(tc);
+});
+// The moderator called this player's buzz accidental: nothing counted, and
+// they can buzz again on this question.
+socket.on('accidental_buzz', () => {
+  $('#buzz-feedback').textContent = 'Accidental buzz: no penalty. You can buzz again.';
 });
 socket.on('buzzer_reset', () => {
   $('#buzz-feedback').textContent = '';
@@ -1927,6 +1952,18 @@ const WITHDRAW_SHORT = {
 function renderSession(s) {
   const view = $('#session-view');
   const session = s.shootout?.session;
+  // A festivus room playing an audio or visual packet: it's played somewhere
+  // else, and the moderator marks the points.
+  const fv = s.festivus?.now;
+  if (fv && fv.kind !== 'text') {
+    view.classList.remove('hidden');
+    $('#session-name').textContent = fv.round;
+    $('#session-progress').textContent = `${fv.kind === 'visual' ? 'Visual' : 'Audio'} packet`
+      + (fv.question && fv.questions ? ` · question ${fv.question} of ${fv.questions}` : fv.questions ? ` · ${fv.questions} questions` : '');
+    $('#session-rule').textContent = 'Played outside Klaxon. Buzz here; the moderator marks your points.';
+    $('#session-notes').classList.add('hidden');
+    return;
+  }
   if (!session) { view.classList.add('hidden'); return; }
   view.classList.remove('hidden');
   $('#session-name').textContent = session.name;
@@ -3520,13 +3557,13 @@ function renderPhase(s) {
     // and took it for being recognized; this line is the one to read.
     const mine = q[0].playerId === state.me?.id;
     const team = memberTeam(s, q[0].playerId);
-    label.textContent = mine ? 'You have the buzz' : `${q[0].name}${team ? ` (${team})` : ''} buzzed in`;
+    label.textContent = mine ? 'You buzzed in' : `${q[0].name}${team ? ` (${team})` : ''} buzzed in`;
     label.className = 'phase big ' + (mine ? 'mine' : 'buzzed');
   } else {
     // Your own buzz says so in words. Reading your own name off the screen and
     // working out whether that means you is the thing to avoid here.
     const mine = q[0].playerId === state.me?.id;
-    label.textContent = (mine ? 'You have the buzzer' : q[0].name)
+    label.textContent = (mine ? 'You buzzed in' : q[0].name)
       + (q.length > 1 ? ` · ${q.length - 1} more queued` : '');
     label.className = 'phase ' + (mine ? 'mine' : 'buzzed');
   }
@@ -4493,6 +4530,10 @@ function renderTournament() {
   }
   if (t.links?.discord) {
     linksEl.append(el('a', { className: 'chip', href: t.links.discord, target: '_blank', rel: 'noopener noreferrer' }, 'Discord ↗'));
+  }
+  // A festivus day: what's on in the other rooms, and the day's standings.
+  if (t.format?.festivus) {
+    linksEl.append(el('a', { className: 'chip', href: `/t/${t.code}/day`, target: '_blank', rel: 'noopener' }, 'Day: rooms & standings'));
   }
   const myTeam = state.me?.team;
   const mine = myTeam ? t.schedule.filter((row) => row.teams.some((tm) => tm.toLowerCase() === myTeam.toLowerCase())) : [];

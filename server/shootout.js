@@ -138,11 +138,14 @@ export function bankPacket(room, packetId, scores) {
  * could sit unlisted for a whole tossup — on a board whose entire job is to
  * say who is playing.
  */
-export function board(room, current = {}, currentPacket = null, people = []) {
+export function board(room, current = {}, currentPacket = null, people = [], { thisPacketOnly = false } = {}) {
   const s = state(room);
   const past = {};
   let packets = 0;
-  for (const [id, scores] of Object.entries(s.byPacket || {})) {
+  // A festivus room's board is the packet being played and nothing else:
+  // the day's totals are on the day page, and a room's players change slot to
+  // slot, so earlier packets on it would be somebody else's evening.
+  for (const [id, scores] of Object.entries(thisPacketOnly ? {} : s.byPacket || {})) {
     if (id === currentPacket) continue;
     packets++;
     for (const [name, points] of Object.entries(scores)) {
@@ -151,10 +154,10 @@ export function board(room, current = {}, currentPacket = null, people = []) {
   }
   // A room that was reading before the score was kept per packet keeps its
   // running total (and its count) as it was.
-  for (const [name, points] of Object.entries(s.banked || {})) {
+  for (const [name, points] of Object.entries(thisPacketOnly ? {} : s.banked || {})) {
     past[name] = (past[name] || 0) + (Number(points) || 0);
   }
-  packets += s.packets || 0;
+  if (!thisPacketOnly) packets += s.packets || 0;
   const names = new Set([...Object.keys(past), ...Object.keys(current)]);
   for (const name of people) {
     const clean_ = clean(name, 40);
@@ -361,7 +364,13 @@ export function normalizeSession(input, prev = null) {
     // supplied the packets (a shootout tournament); otherwise the packet was
     // dropped into the room and is stored under its own id.
     const source = clean(p?.source, 60);
-    packets.push({ id, name: clean(p?.name, 80) || `Packet ${packets.length + 1}`, tossups: count(p?.tossups), bonuses: count(p?.bonuses), ...(source ? { source } : {}) });
+    // `scheme`: this packet's own scoring, where packets differ (a festivus
+    // day); `dayScheme`: what the day said when it last set it, so the day
+    // changing its mind wins over the room's and nothing else does.
+    const scheme = SCHEMES.includes(p?.scheme) ? p.scheme : null;
+    const dayScheme = SCHEMES.includes(p?.dayScheme) ? p.dayScheme : null;
+    packets.push({ id, name: clean(p?.name, 80) || `Packet ${packets.length + 1}`, tossups: count(p?.tossups), bonuses: count(p?.bonuses),
+      ...(source ? { source } : {}), ...(scheme ? { scheme } : {}), ...(dayScheme ? { dayScheme } : {}) });
     if (packets.length >= MAX_PACKETS) break;
   }
   const current = typeof input?.current === 'string' ? input.current : prev?.current ?? null;

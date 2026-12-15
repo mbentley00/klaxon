@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#f3efe6" />
+  <script src="/js/theme.js"></script>
+  <link rel="icon" href="/favicon.ico?v=2" sizes="48x48" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png?v=2" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=2" />
+  <title>Klaxon — grid</title>
+  <link rel="preload" href="/fonts/bricolage-800.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="stylesheet" href="/css/fonts.css" />
+  <link rel="stylesheet" href="/css/styles.css" />
+</head>
+<body class="grid-page">
+  <header class="bar">
+    <nav class="bar-left crumbs" aria-label="Breadcrumb">
+      <a class="crumb crumb-mark" href="/">Klaxon</a>
+      <span class="crumb-sep">›</span>
+      <a class="crumb hidden" id="crumb-tournament"></a>
+      <span class="crumb-sep hidden" id="crumb-tournament-sep">›</span>
+      <a class="crumb" id="crumb-room"></a>
+      <span class="crumb-sep">›</span>
+      <span class="crumb" aria-current="page">Grid</span>
+    </nav>
+    <div class="bar-right">
+      <span id="save-pill" class="pill save-pill">Connecting…</span>
+      <a id="play-here" class="pill pill-btn" href="#" title="Leave moderating and join this room as a player">Play in this room</a>
+      <a id="use-modaq" class="pill pill-btn" href="#" title="Read a text packet in MODAQ">Open MODAQ</a>
+    </div>
+  </header>
+
+  <main class="grid-main">
+    <p id="loading" class="hint">Loading…</p>
+
+    <section id="denied" class="panel hidden">
+      <h2>Staff only</h2>
+      <p id="denied-msg">The grid is for this room's moderator.</p>
+      <p><a id="denied-link" class="btnlink primary" href="#">Open the room to sign in</a></p>
+    </section>
+
+    <section id="none" class="panel hidden">
+      <h2>No audio or visual packets here</h2>
+      <p class="hint">The director hasn't put an audio or visual packet in this room. Text packets are read in MODAQ.</p>
+    </section>
+
+    <section id="grid" class="panel hidden">
+      <nav id="grid-tabs" class="grid-tabs" aria-label="Packets"></nav>
+      <div class="grid-head">
+        <h2 id="grid-title"></h2>
+        <span id="grid-meta" class="hint"></span>
+        <span class="grid-actions">
+          <button id="grid-finish" class="primary tiny">Finish packet</button>
+          <button id="grid-reopen" class="ghost tiny hidden">Reopen</button>
+        </span>
+      </div>
+      <!-- The room's buzzer: players buzz in Klaxon while the packet plays
+           elsewhere. A ruling here marks the box and moves the buzzer on. -->
+      <div id="buzzbar" class="buzzbar" aria-live="polite">
+        <div class="buzz-q">
+          <button id="q-prev" class="ghost tiny" title="Previous question ([)">◀</button>
+          <span>Question <strong id="q-now">1</strong> of <span id="q-of"></span></span>
+          <button id="q-next" class="ghost tiny" title="Next question (])">▶</button>
+        </div>
+        <div class="buzz-who">
+          <span id="buzz-head" class="buzz-head">No one has buzzed in</span>
+          <span id="buzz-rest" class="hint"></span>
+        </div>
+        <div id="buzz-rule" class="buzz-rule"></div>
+      </div>
+      <div class="grid-points">
+        <span>Points: <strong id="points-now"></strong></span>
+        <button id="points-edit" class="ghost tiny">Change</button>
+        <span id="points-form" class="hidden">
+          <input id="points-input" placeholder="e.g. 20/10/-5" maxlength="30" aria-label="Point values" />
+          <button id="points-save" class="tiny">Save</button>
+          <button id="points-cancel" class="ghost tiny">Cancel</button>
+        </span>
+      </div>
+      <p class="hint grid-help">Players are added as they buzz in. Click a box to fix a score: it cycles
+        <span id="grid-cycle"></span>. Keys in the grid: arrows move, <kbd>Space</kbd> cycles, <span id="grid-keys"></span>,
+        <kbd>0</kbd> clears.</p>
+      <div class="grid-scroll"><table id="grid-table" class="grid-table"></table></div>
+      <p id="grid-empty" class="hint hidden">Nobody has buzzed in yet.</p>
+      <p id="grid-msg" class="msg" role="status"></p>
+    </section>
+  </main>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script type="module" src="/js/grid.js"></script>
+</body>
+</html>

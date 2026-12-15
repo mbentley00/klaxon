@@ -97,7 +97,9 @@ const serializeRoom = (r) => ({
   gameTeamsSet: r.gameTeamsSet === true,
   lineupActive: r.lineupActive || null,
   sitOut: r.sitOut || [],
-  chat: r.chat || []
+  chat: r.chat || [],
+  // A festivus room's audio/visual packets as scored (see festivus.js).
+  grids: r.grids || null
 });
 
 const persistTournament = (t) => persistence?.tournament(serializeTournament(t));
@@ -488,6 +490,9 @@ function normalizeFormat(f = {}) {
     // 'teams' (scheduled team games) or 'shootout' (Discord shootouts:
     // everyone for themselves, one or more shootout rooms).
     kind: f.kind === 'shootout' ? 'shootout' : 'teams',
+    // A festivus day (see festivus.js): slots of packets running side by
+    // side, audio/visual packets scored on a grid, stats for the day.
+    festivus: f.kind === 'shootout' && f.festivus === true,
     // A shootout tournament's notes for the players, shown in every room.
     notes: String(f.notes ?? '').replace(/\r\n?/g, '\n').replace(/[ \t]+$/gm, '').trim().slice(0, 2000),
     hasBonuses: f.hasBonuses !== false, // default: bonuses on
@@ -2099,6 +2104,30 @@ export function markAccidentalBuzz(room, judged) {
   return marked;
 }
 
+/**
+ * The moderator calls one buzz accidental: a knocked key, a misclick. It comes
+ * out of the queue with nothing charged — no neg (it never reaches the game),
+ * no withdrawal used up — and the player can buzz again on the same question.
+ * Marked on the buzz log, like a bare clear, so it isn't counted as a buzz
+ * point. `playerId` defaults to whoever buzzed in first.
+ */
+export function accidentalBuzz(room, playerId = null, { by = null } = {}) {
+  const id = playerId || room.queue[0]?.playerId;
+  const entry = id && room.queue.find((q) => q.playerId === id);
+  if (!entry) return { error: 'not_queued' };
+  for (let i = (room.buzzLog?.length || 0) - 1; i >= 0; i--) {
+    const b = room.buzzLog[i];
+    if (b.cycleNo !== room.cycleNo) break;
+    if (b.accepted && b.playerId === id && !b.accidental) { b.accidental = true; room.buzzLogRev = (room.buzzLogRev || 0) + 1; break; }
+  }
+  room.queue = room.queue.filter((q) => q.playerId !== id);
+  if (!room.queue.length) room.lastBuzzAt = null;
+  if (!room.settings.queueMode) room.phase = room.queue.length ? 'locked' : 'open';
+  pushLog(room, { type: 'accidental', playerId: id, name: entry.name, by });
+  persistRooms(room);
+  return { ok: true, playerId: id, name: entry.name };
+}
+
 // The room's buzz attempts with per-cycle ordering, ready to download.
 export function fullBuzzExport(room) {
   const byCycle = new Map();
@@ -2467,9 +2496,17 @@ export function teamLockedOut(room, member) {
 // rooms from this file, so it can't be imported here.
 let teamsHere = () => [];
 export const setTeamsHereSource = (fn) => { teamsHere = fn; };
+// What a festivus room is reading in the slot that's on (festivus.roomNow,
+// set by index.js; null in any other room).
+let festivusNow = () => null;
+export const setFestivusSource = (fn) => { festivusNow = fn; };
 
 export function publicState(room) {
   const seats = seatStates(room);
+  // A festivus room: what's on in it now, and — when that is an audio or
+  // visual packet — the grid's scores, which are the room's whole game.
+  const fv = room.tournamentCode ? festivusNow(room) : null;
+  const gridOn = fv?.now && fv.now.kind !== 'text';
   return {
     code: room.code,
     name: room.name,
@@ -2497,9 +2534,11 @@ export function publicState(room) {
     // Live scoresheet of the MODAQ game (null when there's no game, or the
     // tournament turned it off). Built by buildPlayerScoresheet(): only what the
     // players in the room have already heard.
-    scoresheet: playerScoresheetOn(room) ? room.scoresheet || null : null,
+    // (Not while a festivus room plays an audio or visual packet: the sheet
+    // would be the last text packet's game.)
+    scoresheet: playerScoresheetOn(room) && !gridOn ? room.scoresheet || null : null,
     // Tonight's running totals, per player (see eveningSummary); null when off.
-    evening: playerScoresheetOn(room) ? eveningSummary(room) : null,
+    evening: playerScoresheetOn(room) && !fv ? eveningSummary(room) : null,
     queue: room.queue,
     // When each player's next free withdrawal comes round, in the rationed
     // mode (see store.withdraw). Only people currently waiting are listed, and
@@ -2529,9 +2568,10 @@ export function publicState(room) {
         // The game on screen counts as the current packet's only while it IS
         // that packet's: between moving to a packet and its first game update,
         // the sheet is still the packet just left — already filed under it.
-        ...shootout.board(room, shootoutCurrentScores(room), room.shootoutSession?.current ?? null,
+        ...shootout.board(room, gridOn ? fv.now.scores || {} : shootoutCurrentScores(room), room.shootoutSession?.current ?? null,
           // Everyone in the room, so a late joiner is on the board at once.
-          [...room.members.values()].filter((m) => m.role === 'player').map((m) => displayName(m))),
+          [...room.members.values()].filter((m) => m.role === 'player').map((m) => displayName(m)),
+          { thisPacketOnly: !!fv }),
         // What's being played and what the host wants the room to know.
         session: shootout.publicSession(room.shootoutSession)
       }
@@ -2543,6 +2583,7 @@ export function publicState(room) {
     playerNotes: playerNotesOn(room),
     playerNote: livePlayerNote(room),
     teamsHere: teamsHere(room),
+    festivus: fv ? { ...fv, now: fv.now ? { ...fv.now, scores: undefined } : null } : null,
     // The tail of it: the whole log would ride in every broadcast, and a buzz
     // causes one. The moderator's export reads the rest (see chatTranscript).
     chat: chatOn(room) ? shootout.messages(room) : [],
@@ -3701,3 +3742,14 @@ export function persistNow(room = null) {
   if (room) persistRooms(room, true);
   else flushRooms();
 }
+// New moderator links for a room: the old reader and co-reader links stop
+// working (a day with a different moderator each slot). Written at once — a
+// token that's lost is a room nobody can moderate by link.
+export function rotateStaffTokens(room) {
+  room.readerToken = secretToken();
+  room.coReaderToken = secretToken();
+  persistRooms(room, true);
+  return { readerToken: room.readerToken, coReaderToken: room.coReaderToken };
+}
+// The same, written with the next coalesced flush (a field that changes often).
+export const persistRoomRecord = (room) => persistRooms(room);

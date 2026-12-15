@@ -3,6 +3,7 @@ import { parseSpreadsheet, teamsFromRoster, mergeTeams, checkTeams, toStoredRost
 import { renderApiAccess } from './api-access.js';
 import { mountSwiss } from './swiss-console.js';
 import { mountGameday } from './gameday-console.js';
+import { mountFestivus } from './festivus-console.js';
 
 const code = location.pathname.split('/').pop().toUpperCase();
 $('#t-code').textContent = code;
@@ -45,7 +46,7 @@ const say = (t, ok = true) => { msg.textContent = t; msg.className = 'msg ' + (o
 // The console is organized into tabs (sections carry data-tab). Selection is
 // mirrored into the hash so a refresh stays on the same tab. Tab switching
 // uses style.display so the .hidden class (director gating) still wins.
-const TAB_NAMES = ['rooms', 'schedule', 'gameday', 'packets', 'results', 'stats', 'settings'];
+const TAB_NAMES = ['rooms', 'schedule', 'gameday', 'day', 'packets', 'results', 'stats', 'settings'];
 function initTabs() {
   const bar = $('#tabbar');
   const show = (name) => {
@@ -129,6 +130,17 @@ async function init() {
       // Rooms, rosters and Swiss rounds change on the other tabs.
       $('#tab-gameday').addEventListener('click', () => gameday.reload());
     } else if ((location.hash || '') === '#gameday') {
+      document.querySelector('.tab[data-tab="rooms"]')?.click();
+    }
+    // A festivus day: the Day tab (slots, audio/visual packets, what's on).
+    if (t.format?.festivus === true && directorToken) {
+      $('#tab-day').classList.remove('hidden');
+      $('#tabbar').classList.add('six');
+      const day = mountFestivus($('#day-root'), { code, directorToken });
+      // Rooms are added, and packets uploaded, on the other tabs.
+      $('#tab-day').addEventListener('click', () => day.reload());
+      if ((location.hash || '') === '#day') document.querySelector('.tab[data-tab="day"]')?.click();
+    } else if ((location.hash || '') === '#day') {
       document.querySelector('.tab[data-tab="rooms"]')?.click();
     }
     // Merge any rooms that exist server-side but aren't in our local list
