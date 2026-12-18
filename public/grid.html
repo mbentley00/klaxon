@@ -42,7 +42,7 @@
 
     <section id="none" class="panel hidden">
       <h2>No audio or visual packets here</h2>
-      <p class="hint">The director hasn't put an audio or visual packet in this room. Text packets are read in MODAQ.</p>
+      <p class="hint">This room has no audio or visual packet on the schedule. Text packets are read in MODAQ.</p>
     </section>
 
     <section id="grid" class="panel hidden">
@@ -70,6 +70,7 @@
         <div id="buzz-rule" class="buzz-rule"></div>
       </div>
       <div class="grid-points">
+        <label class="grid-size">Questions <input id="q-count" type="number" min="1" max="100" /></label>
         <span>Points: <strong id="points-now"></strong></span>
         <button id="points-edit" class="ghost tiny">Change</button>
         <span id="points-form" class="hidden">

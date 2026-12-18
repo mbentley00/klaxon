@@ -61,9 +61,7 @@
     <section class="panel shootout-only hidden">
       <h3>Shootout</h3>
       <label class="toggle"><input type="checkbox" id="so-festivus" />
-        <span><strong>Festivus day</strong> <span class="hint">A day of time slots with several packets at once,
-          audio and visual packets scored on a grid, and stats for each packet and the whole day.
-          Starts with two rooms.</span></span></label>
+        <span><strong>Festivus day</strong> <span class="hint">Packets in time slots across several rooms.</span></span></label>
       <label class="toggle not-festivus"><input type="checkbox" id="so-carry" checked /> Cumulative scores across packets</label>
       <label class="toggle"><input type="checkbox" id="so-autoadd" checked /> Add players to MODAQ as they buzz in</label>
       <label class="toggle"><input type="checkbox" id="so-typed" checked /> Players type their answers</label>
@@ -83,8 +81,7 @@
           <input type="number" id="so-cooldown" value="5" min="1" max="40" style="width:5em" /></label>
       </fieldset>
       <!-- A festivus day's packets each score their own way: set on the Day tab. -->
-      <p class="hint festivus-only hidden" id="so-festivus-points"><strong>Scoring:</strong> each packet has its own points,
-        set beside it on the Day tab (15 / 10 / −5 until you change it).</p>
+      <p class="hint festivus-only hidden" id="so-festivus-points">Each packet’s points are set on the Day tab.</p>
       <label class="select-label not-festivus" for="so-scheme">Scoring</label>
       <select id="so-scheme" class="not-festivus">
         <option value="15/10/-5">15 / 10 / −5 (powers)</option>

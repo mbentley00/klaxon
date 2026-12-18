@@ -65,14 +65,14 @@ function renderNow() {
     $('#fv-now-title').textContent = 'On now';
     const next = data.day.slots[0];
     ul.replaceChildren(el('li', {}, el('span', { className: 'pjoined' },
-      data.day.slots.length ? `Nothing yet.${next?.startsAt ? ` First up at ${clock(next.startsAt)}: ${next.name}.` : ''}` : 'The schedule isn’t up yet.')));
+      data.day.slots.length ? `Nothing yet.${next?.startsAt ? ` First up at ${clock(next.startsAt)}.` : ''}` : 'The schedule isn’t up yet.')));
     return;
   }
-  $('#fv-now-title').textContent = `On now · ${slot.name}${slot.startsAt ? ` (${clock(slot.startsAt)})` : ''}`;
+  $('#fv-now-title').textContent = slot.startsAt ? `On now · ${clock(slot.startsAt)}` : 'On now';
   const items = [];
   for (const p of slot.packets) {
     items.push(el('li', { className: 'fv-packet-head' }, el('span', { className: 'pname' }, label(p)),
-      p.kind !== 'text' ? el('span', { className: 'hint' }, ' Played outside Klaxon; join the room to get on the grid.') : ''));
+      p.kind !== 'text' ? el('span', { className: 'hint' }, ' Played outside Klaxon. Buzz in the room.') : ''));
     for (const r of p.rooms) items.push(roomLine(r));
   }
   ul.replaceChildren(...items);
@@ -129,7 +129,7 @@ function renderPackets() {
     return;
   }
   const rooms = p.rooms.map((c) => data.day.slots.flatMap((s) => s.packets).flatMap((x) => x.rooms).find((r) => r.code === c)?.name || c);
-  $('#fv-packet-meta').textContent = [KIND[p.kind], p.slot?.name, rooms.length ? `Room${rooms.length > 1 ? 's' : ''}: ${rooms.join(', ')}` : '',
+  $('#fv-packet-meta').textContent = [KIND[p.kind], p.slot?.startsAt ? clock(p.slot.startsAt) : '', rooms.length ? `Room${rooms.length > 1 ? 's' : ''}: ${rooms.join(', ')}` : '',
     p.live ? 'being played now' : ''].filter(Boolean).join(' · ');
   renderTable($('#fv-packet'), p.rows, 'packet', false);
 }
@@ -139,7 +139,7 @@ function renderSchedule() {
   $('#fv-zone').textContent = ZONE ? `Times are in your time zone (${ZONE.replace(/_/g, ' ')}).` : '';
   const items = data.day.slots.map((s) => el('li', { className: s.id === data.day.current ? 'fv-on' : '' },
     el('span', { className: 'pcol' },
-      el('span', { className: 'pname' }, `${s.startsAt ? clock(s.startsAt) + ' · ' : ''}${s.name}${s.id === data.day.current ? ' — on now' : ''}`),
+      el('span', { className: 'pname' }, `${s.startsAt ? clock(s.startsAt) : 'Time to come'}${s.id === data.day.current ? ' — on now' : ''}`),
       el('span', { className: 'pjoined' }, s.packets.map((p) =>
         `${label(p)}${p.rooms.length ? ` (${p.rooms.map((r) => r.name || r.code).join(', ')})` : ''}`).join('   |   ') || 'Packets to come'))));
   ul.replaceChildren(...(items.length ? items : [el('li', {}, el('span', { className: 'pjoined' }, 'The schedule isn’t up yet.'))]));

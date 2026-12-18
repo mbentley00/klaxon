@@ -28,8 +28,13 @@ $('#denied-link').href = `/r/${code}`;
 const pill = (text, cls = '') => { const p = $('#save-pill'); p.textContent = text; p.className = `pill save-pill ${cls}`; };
 const say = (text, ok = true) => { const m = $('#grid-msg'); m.textContent = text; m.className = `msg ${ok ? 'good' : 'bad'}`; };
 const packet = () => setup?.packets.find((p) => p.round === roundShown) || null;
-const blankGrid = () => ({ players: [], cells: {}, final: false });
-const grid = () => { const p = packet(); if (p && !p.grid) p.grid = blankGrid(); return p?.grid; };
+const blankGrid = (p) => ({ players: [], cells: {}, final: false, questions: p.questions });
+const grid = () => { const p = packet(); if (p && !p.grid) p.grid = blankGrid(p); return p?.grid; };
+// How many questions: the moderator's call (they know the packet), 20 to start.
+const MAX_Q = 100;
+const qCount = () => grid()?.questions || packet()?.questions || 20;
+// Typed answers, as the room's staff see them (answers.forStaff on the server).
+let staffAnswers = null;
 const keyOf = (n) => n.replace(/\s+/g, ' ').trim().toLowerCase();
 
 function deny(msg) {
@@ -85,6 +90,7 @@ socket.on('staff_revoked', () => {
   localStorage.removeItem('bz_staffRole:' + code);
   location.replace(`/r/${code}`);
 });
+socket.on('answers', (a) => { staffAnswers = a || null; renderBuzz(); });
 // Another of the room's staff changed a grid.
 socket.on('festivus_grid', ({ round, grid: g }) => {
   const p = setup?.packets.find((x) => x.round === round);
@@ -196,7 +202,9 @@ const qNow = () => grid()?.current || 1;
 function setQuestion(n) {
   const g = grid(), p = packet();
   if (!g || !p) return;
-  g.current = Math.max(1, Math.min(p.questions, n));
+  // Past the last question is one more question: the packet ran longer than set.
+  if (n > qCount() && n <= MAX_Q && !g.final) g.questions = n;
+  g.current = Math.max(1, Math.min(qCount(), n));
   render(); send();
 }
 const reader = (payload) => socket.emit('reader_action', payload, () => {});
@@ -218,7 +226,7 @@ function rule(value) {
   if (value) (g.cells[row] ||= {})[q] = value;
   if (value > 0) {
     reader({ action: 'reset_buzzer', judged: true });
-    if (q < packet().questions) g.current = q + 1;
+    if (q < qCount()) g.current = q + 1;
   } else if (roomState.settings?.queueMode) {
     reader({ action: 'next_buzz' });
   } else {
@@ -231,13 +239,24 @@ function renderBuzz() {
   const p = packet(), g = grid();
   if (!p || !g) return;
   $('#q-now').textContent = String(qNow());
-  $('#q-of').textContent = String(p.questions);
+  $('#q-of').textContent = String(qCount());
   const queue = roomState?.queue || [];
   const head = queue[0];
   $('#buzzbar').classList.toggle('live', !!head);
-  $('#buzz-head').textContent = head ? `${head.name} buzzed in` : 'No one has buzzed in';
-  $('#buzz-rest').textContent = queue.length > 1
-    ? 'Then ' + queue.slice(1).map((b) => `${b.name}${b.marginMs ? ` (+${b.marginMs}ms)` : ''}`).join(', ') : '';
+  // What each buzzer typed: what they sent, else what's in their box so far.
+  const typed = (id) => {
+    const sent = [...(staffAnswers?.spoken || [])].reverse().find((s) => s.playerId === id)?.text;
+    if (sent) return { text: sent, typing: false };
+    const box = staffAnswers?.answers?.find((a) => a.playerId === id)?.text;
+    return box ? { text: box, typing: true } : null;
+  };
+  const answerOf = (id) => {
+    const a = typed(id);
+    return a ? el('span', { className: `buzz-answer${a.typing ? ' typing' : ''}`, title: a.typing ? 'Still typing' : 'Sent' }, ` “${a.text}”`) : '';
+  };
+  $('#buzz-head').replaceChildren(...(head ? [`${head.name} buzzed in`, answerOf(head.playerId)] : ['No one has buzzed in']));
+  $('#buzz-rest').replaceChildren(...(queue.length > 1
+    ? ['Then ', ...queue.slice(1).flatMap((b, i) => [i ? ', ' : '', `${b.name}${b.marginMs ? ` (+${b.marginMs}ms)` : ''}`, answerOf(b.playerId)])] : []));
   const box = $('#buzz-rule');
   if (!head || g.final) { box.replaceChildren(); return; }
   const btn = (text, key, onclick, cls = 'tiny') => el('button', { type: 'button', className: cls, onclick, title: `Key: ${key}` }, text, ' ', el('kbd', {}, key));
@@ -249,6 +268,21 @@ function renderBuzz() {
     btn('Clear', 'Esc', () => reader({ action: 'reset_buzzer' }), 'tiny ghost'));
 }
 
+// The moderator says how many questions the packet has.
+$('#q-count').onchange = (e) => {
+  const g = grid();
+  const n = Math.floor(Number(e.target.value));
+  if (!g || g.final || !(n >= 1 && n <= MAX_Q)) { render(); return; }
+  const lost = Object.values(g.cells).some((row) => Object.keys(row).some((q) => Number(q) > n));
+  if (lost && !confirm(`Questions after ${n} have points marked. Take them off?`)) { render(); return; }
+  for (const row of Object.values(g.cells)) for (const q of Object.keys(row)) if (Number(q) > n) delete row[q];
+  g.questions = n;
+  if ((g.current || 1) > n) g.current = n;
+  // Out of the box, so the ruling keys work again.
+  e.target.blur();
+  render(); send();
+};
+$('#q-count').addEventListener('keydown', (e) => { if (e.key === 'Enter') e.target.blur(); });
 $('#q-prev').onclick = () => setQuestion(qNow() - 1);
 $('#q-next').onclick = () => setQuestion(qNow() + 1);
 // Ruling keys work anywhere but a text box or a grid box (which has its own).
@@ -275,7 +309,8 @@ function render() {
     onclick: () => { roundShown = x.round; focus = { r: 0, q: 1 }; say(''); render(); }
   }, `${x.round}${x.grid?.final ? ' ✓' : ''}`)) : []));
   $('#grid-title').textContent = p.round;
-  $('#grid-meta').textContent = [p.kind === 'visual' ? 'Visual' : 'Audio', `${p.questions} questions`, p.slot,
+  const when = p.startsAt ? new Date(p.startsAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : '';
+  $('#grid-meta').textContent = [p.kind === 'visual' ? 'Visual' : 'Audio', when,
     setup.now?.round === p.round ? 'on now' : '', g.final ? 'finished' : ''].filter(Boolean).join(' · ');
   $('#grid-finish').classList.toggle('hidden', g.final);
   $('#grid-reopen').classList.toggle('hidden', !g.final);
@@ -283,7 +318,7 @@ function render() {
 
   const table = $('#grid-table');
   const head = el('tr', {}, el('th', { className: 'grid-player' }, 'Player'),
-    ...Array.from({ length: p.questions }, (_, i) => {
+    ...Array.from({ length: qCount() }, (_, i) => {
       const q = i + 1;
       const got = g.players.filter((n) => (g.cells[n]?.[q] || 0) > 0).length;
       return el('th', { title: `${got} got question ${q}`, className: q === qNow() ? 'grid-now' : '',
@@ -295,7 +330,7 @@ function render() {
     const total = Object.values(marks).reduce((a, b) => a + b, 0);
     return el('tr', {},
       el('th', { className: 'grid-player', scope: 'row' }, name),
-      ...Array.from({ length: p.questions }, (_, i) => {
+      ...Array.from({ length: qCount() }, (_, i) => {
         const q = i + 1;
         const v = marks[q];
         const cell = el('button', {
@@ -321,6 +356,9 @@ function render() {
   $('#grid-empty').classList.toggle('hidden', g.players.length > 0);
   showPoints();
   $('#points-edit').disabled = g.final;
+  const qc = $('#q-count');
+  if (document.activeElement !== qc) qc.value = String(qCount());
+  qc.disabled = g.final;
   renderBuzz();
 }
 
@@ -334,7 +372,7 @@ $('#grid-table').addEventListener('keydown', (e) => {
   if (move) {
     e.preventDefault();
     const nr = Math.max(0, Math.min(g.players.length - 1, r + move[0]));
-    const nq = Math.max(1, Math.min(packet().questions, q + move[1]));
+    const nq = Math.max(1, Math.min(qCount(), q + move[1]));
     $('#grid-table').querySelector(`.grid-cell[data-r="${nr}"][data-q="${nq}"]`)?.focus();
     return;
   }

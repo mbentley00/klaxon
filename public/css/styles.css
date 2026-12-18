@@ -2008,3 +2008,15 @@ body.signin-wait main > :not(#signin-gate):not(#signin-checking) { display: none
 .grid-points { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0; }
 .grid-points input { width: 10em; padding: 4px 8px; }
 .fv-pts { width: 9em !important; }
+.fv-row .fv-slot-time { font-weight: 600; }
+.fv-row .fv-packet-pick { min-width: 16em; }
+.fv-nofile { font-style: italic; }
+.fv-import label.btnlink { position: relative; cursor: pointer; }
+.fv-import input[type=file] { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; }
+.fv-preview { border: 1px solid var(--soft); border-radius: 10px; padding: 10px 12px; margin: 8px 0; }
+.fv-preview-list { max-height: 18em; overflow: auto; margin: 6px 0; padding-left: 1.6em; font-size: .9rem; }
+.fv-preview-list li { margin: 2px 0; }
+.grid-size { display: inline-flex; align-items: center; gap: 6px; }
+.grid-size input { width: 5em; padding: 4px 8px; }
+.buzz-answer { font-weight: 600; }
+.buzz-answer.typing { opacity: .7; font-style: italic; }

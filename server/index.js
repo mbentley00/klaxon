@@ -1231,7 +1231,8 @@ app.post('/api/tournaments/:code/packets', ah(async (req, res) => {
   const visible = typeof req.body?.visible === 'boolean' ? req.body.visible : exists ? undefined : packetsAlwaysOpen(t);
   const tiebreaker = typeof req.body?.tiebreaker === 'boolean' ? req.body.tiebreaker : exists ? undefined : false;
   const saved = await artifacts.savePacket(bucket, req.body?.round, packet, { visible, tiebreaker, uploadedBy: null, source: req.body?.source });
-  if (exists) notifyPacketsChanged(t);
+  // A festivus day may already name it: the rooms it's planned for get it now.
+  if (exists || festivus.on(t)) notifyPacketsChanged(t);
   res.json({ ...saved, replaced: exists });
 }));
 
@@ -2253,8 +2254,10 @@ app.get('/api/rooms/:code/packets', ah(async (req, res) => {
   // released or not (putting a packet on the day is releasing it to the room).
   const plan = festivus.on(t) ? festivus.roomPlan(t, room.code).filter((x) => x.kind === 'text') : [];
   if (plan.length) {
-    const byRound = new Map(list.map((p) => [p.round, p]));
-    shown = plan.map((x) => byRound.get(x.round)).filter((p) => p && roundAllowed(rounds, p.round));
+    // By the day's names (a file is stored under festivus.fileKey of its title).
+    const byKey = new Map(list.map((p) => [festivus.fileKey(p.round), p]));
+    shown = plan.map((x) => { const p = byKey.get(festivus.fileKey(x.round)); return p && { ...p, round: x.round }; })
+      .filter((p) => p && roundAllowed(rounds, p.round));
   }
   // Each round's file name, for the moderator to name the packet by in MODAQ
   // (a game's QBJ `packets` field), where the round has one.
@@ -2283,7 +2286,23 @@ app.post('/api/rooms/:code/packets', ah(async (req, res) => {
     }
   }
   // A moderator uploading their own round makes it usable (visible) right away.
-  const saved = await artifacts.savePacket(bucket, req.body?.round, packet, { visible: true, uploadedBy: room.code, source: req.body?.source });
+  // Not on a festivus day, where moderators also play: there a room reads what
+  // the day gives it or what is shared (festivus.roomHasRound), and a packet
+  // nobody shared stays its room's.
+  const tf = room.tournamentCode ? store.getTournament(room.tournamentCode) : null;
+  const saved = await artifacts.savePacket(bucket, req.body?.round, packet, { visible: !festivus.on(tf), uploadedBy: room.code, source: req.body?.source });
+  // A festivus room: the packet goes on the room's list (and any room the day
+  // already has it in gets it too).
+  if (festivus.on(tf)) {
+    // Under the name the moderator gave it (the file's name may be a safe copy of it).
+    const name = String(req.body?.round ?? '').replace(/\s+/g, ' ').trim().slice(0, 60) || saved.round;
+    if (festivus.addExtra(tf, room.code, name)) store.persistTournamentRecord(tf);
+    await syncFestivusSessions(tf).catch((e) => console.error('festivus sync failed:', e));
+    emitTournamentRooms(tf);
+    // The day's name for it, which the room's packet list and session use.
+    const planned = festivus.roomPlan(tf, room.code).find((p) => festivus.fileKey(p.round) === festivus.fileKey(name));
+    return res.json({ ...saved, festivusRound: planned?.round ?? name });
+  }
   res.json(saved);
 }));
 
@@ -2628,11 +2647,13 @@ store.setFestivusSource((room) => {
   const t = store.getTournament(room.tournamentCode);
   if (!festivus.on(t)) return null;
   const info = festivus.roomNow(t, room.code);
+  for (const x of info.shelf) x.roomName = store.describeRoom(x.room)?.name || x.room;
   // An audio or visual packet on now: where its grid has got to, and its
   // scores (for the room's board; publicState takes them out again).
   if (info.now && info.now.kind !== 'text') {
     const grid = room.grids?.[info.now.round];
     info.now.question = grid?.current || null;
+    info.now.questions = grid?.questions || null;
     info.now.scores = grid ? festivus.gridScores(grid) : {};
   }
   return info;
@@ -2721,6 +2742,7 @@ app.get('/api/tournaments/:code/festivus/admin', ah(async (req, res) => {
   if (!festivusDirector(req, t)) return res.status(403).json({ error: 'forbidden' });
   res.json({
     name: t.name,
+    date: t.date || '',
     day: festivus.data(t),
     rounds: await textRoundsOf(t),
     // With their moderator links: handing those out is the director's job here.
@@ -2759,7 +2781,10 @@ app.put('/api/tournaments/:code/festivus', ah(async (req, res) => {
   if (!festivusDirector(req, t)) return res.status(403).json({ error: 'forbidden' });
   // What's on is Start/Stop's to change, never a save's: a console opened
   // before the slot started would otherwise switch it off.
-  const { day, errors } = festivus.normalizeDay({ ...req.body?.day, current: festivus.data(t).current }, { textRounds: await textRoundsOf(t), roomCodes: [...t.roomCodes] });
+  // The shelf and the rooms' own packets are the moderators': a save keeps them.
+  const was = festivus.data(t);
+  const { day, errors } = festivus.normalizeDay({ ...req.body?.day, current: was.current, shared: was.shared, extra: was.extra },
+    { textRounds: await textRoundsOf(t), roomCodes: [...t.roomCodes] });
   if (errors.length) return res.status(400).json({ error: errors.join(' '), errors });
   t.festivusData = day;
   store.persistTournamentRecord(t);
@@ -2819,7 +2844,9 @@ app.get('/api/rooms/:code/grid', ah(async (req, res) => {
   const d = festivus.data(t);
   const packets = festivus.roomPlan(t, room.code)
     .filter((p) => p.kind !== 'text' && roundAllowed(rounds, p.round))
-    .map((p) => ({ round: p.round, kind: p.kind, questions: d.media[p.round]?.questions || 0, slot: p.slotName, grid: room.grids?.[p.round] || null,
+    .map((p) => ({ round: p.round, kind: p.kind, slot: p.slotName, startsAt: p.startsAt, grid: room.grids?.[p.round] || null,
+      // The moderator says how many questions; a grid not started yet offers this.
+      questions: festivus.gridQuestions(room.grids?.[p.round], d.media[p.round]?.questions),
       // The packet's points as the day sets them; the grid may have its own.
       values: festivus.parseValues(festivus.schemeFor(t, p.round)) || festivus.gridValues(t.format?.tossupScheme) }));
   res.json({
@@ -2830,12 +2857,57 @@ app.get('/api/rooms/:code/grid', ah(async (req, res) => {
   });
 }));
 
+// The shelf. A moderator shares a packet their room has (its file is the
+// tournament's, so any room can load it); another room's moderator takes it,
+// and it goes on that room's list after its own packets.
+async function festivusRoomOr(req, res) {
+  const room = roomOr(res, req.params.code); if (!room) return null;
+  const rounds = await roomRounds(room, reqToken(req), reqSession(req));
+  if (!rounds) { res.status(403).json({ error: 'forbidden' }); return null; }
+  const t = room.tournamentCode ? store.getTournament(room.tournamentCode) : null;
+  if (!festivus.on(t)) { res.status(404).json({ error: 'not_festivus' }); return null; }
+  return { room, t };
+}
+app.post('/api/rooms/:code/festivus/share', ah(async (req, res) => {
+  const ctx = await festivusRoomOr(req, res); if (!ctx) return;
+  const { room, t } = ctx;
+  const asked = String(req.body?.round ?? '');
+  const on = req.body?.on !== false;
+  // Shared under the room's own name for it.
+  const mine = festivus.roomPlan(t, room.code).find((p) => festivus.fileKey(p.round) === festivus.fileKey(asked));
+  const round = mine?.round ?? asked;
+  if (on) {
+    if (festivus.isMedia(t, round)) return res.status(400).json({ error: 'Audio and visual packets have no file to share.' });
+    if (!mine) return res.status(403).json({ error: 'not_your_packet' });
+    if (!(await artifacts.packetOwner({ kind: 't', code: t.code }, round)).exists) return res.status(404).json({ error: 'That packet has no file yet.' });
+  } else {
+    // Whoever shared it, or a room that has it, can take it off the shelf.
+    const sh = festivus.data(t).shared[round];
+    if (sh && sh.room !== room.code && !mine) return res.status(403).json({ error: 'not_your_packet' });
+  }
+  festivus.setShared(t, room.code, round, on);
+  store.persistTournamentRecord(t);
+  emitTournamentRooms(t);
+  res.json({ ok: true, shared: festivus.data(t).shared });
+}));
+app.post('/api/rooms/:code/festivus/take', ah(async (req, res) => {
+  const ctx = await festivusRoomOr(req, res); if (!ctx) return;
+  const { room, t } = ctx;
+  const round = String(req.body?.round ?? '');
+  if (!festivus.data(t).shared[round]) return res.status(404).json({ error: 'That packet is no longer shared.' });
+  if (festivus.addExtra(t, room.code, round)) store.persistTournamentRecord(t);
+  await syncFestivusSessions(t);
+  emitTournamentRooms(t);
+  const id = festivus.packetIdForRound(round);
+  res.json({ ok: true, round, id });
+}));
+
 async function saveFestivusGrid(room, round, input) {
   const t = room.tournamentCode ? store.getTournament(room.tournamentCode) : null;
   if (!festivus.on(t)) return { error: 'not_festivus' };
   if (!festivus.roomHasRound(t, room.code, round) || !festivus.isMedia(t, round)) return { error: 'not_your_packet' };
-  const questions = festivus.data(t).media[round].questions;
-  const grid = festivus.normalizeGrid(input, questions);
+  const grid = festivus.normalizeGrid(input, room.grids?.[round]?.questions ?? festivus.data(t).media[round]?.questions);
+  const questions = grid.questions;
   room.grids ||= {};
   room.grids[round] = grid;
   // The room's own leaderboard counts it like a packet read there.
@@ -3594,6 +3666,8 @@ function emitRecentSoon(room) {
 // tiebreaker released mid-game is there when the tie comes.
 function notifyPacketsChanged(t) {
   for (const rc of t.roomCodes) emitToStaff(rc, 'packets_changed', { at: Date.now() });
+  // A festivus room's packet list is built from the day and the files there are.
+  if (festivus.on(t)) syncFestivusSessions(t).catch((e) => console.error('festivus sync failed:', e));
 }
 
 // The tournament's registered teams, for the waiting-for-next-game state and

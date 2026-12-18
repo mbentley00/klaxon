@@ -98,10 +98,22 @@ function showFestivus() {
   const on = $('#so-festivus').checked;
   for (const x of document.querySelectorAll('.not-festivus')) x.classList.toggle('hidden', on);
   for (const x of document.querySelectorAll('.festivus-only')) x.classList.toggle('hidden', !on);
+  // A festivus day's rooms run a buzz queue where everyone in it types their
+  // answer, until the director picks otherwise (or is editing a saved one).
+  // (Runs before the rest of the page's setup: nothing declared later here.)
+  if (!new URLSearchParams(location.search).has('edit') && !withdrawTouched) {
+    const r = document.querySelector(`input[name=so-withdraw][value=${on ? 'typed' : 'free'}]`);
+    if (r) r.checked = true;
+    $('#so-cooldown-row').classList.add('hidden');
+    $('#so-typed').checked = true;
+  }
+  $('#tournament-name').placeholder = on ? 'e.g. Festivus 2026' : 'e.g. Fall Invitational';
   // (Words out of power stays on offer: some packets will have powers.)
   showMargin();
 }
 $('#so-festivus').addEventListener('change', showFestivus);
+let withdrawTouched = false;
+for (const r of document.querySelectorAll('input[name=so-withdraw]')) r.addEventListener('change', () => { withdrawTouched = true; });
 showMargin();
 
 const massingerBox = $('#fmt-massinger');
