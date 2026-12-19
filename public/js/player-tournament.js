@@ -45,7 +45,7 @@ async function init() {
   $('#tp-body').classList.remove('hidden');
 
   $('#tp-stats').href = view.statsPath;
-  if (view.festivus) $('#tp-stats').textContent = 'What’s on, standings & stats →';
+  if (view.festivus) $('#tp-stats').textContent = 'What’s on, standings & stats ↗';
   if (view.gamedayPath) {
     $('#tp-gameday').href = view.gamedayPath;
     $('#tp-gameday').classList.remove('hidden');
@@ -76,7 +76,7 @@ async function init() {
     st.dataset.room = r.code;
     col.append(st);
     li.append(col);
-    li.append(el('a', { className: 'btnlink tiny', href: view.festivus ? `/r/${r.code}?as=player` : `/r/${r.code}` }, r.code === fromRoom ? 'Back →' : 'Join →'));
+    li.append(el('a', { className: 'btnlink tiny tp-join', href: view.festivus ? `/r/${r.code}?as=player` : `/r/${r.code}` }, r.code === fromRoom ? 'Back →' : 'Join →'));
     rooms.append(li);
   }
   if (view.rooms.length === 0) {

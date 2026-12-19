@@ -302,7 +302,14 @@ function myAccount() {
 let roomInfo = null;
 async function loadRoomInfo() {
   if (!roomInfo) {
-    try { roomInfo = await api('GET', `/api/rooms/${code}`); } catch { roomInfo = {}; }
+    // Without it there's no roster to pick from, and a returning player would go
+    // in under their account's name: worth a second try before giving up.
+    for (let i = 0; i < 3 && !roomInfo; i++) {
+      if (i) await new Promise((r) => setTimeout(r, 700 * i));
+      try { roomInfo = await api('GET', `/api/rooms/${code}`); }
+      catch (e) { if (e.message === 'not_found') break; }
+    }
+    roomInfo ||= {};
   }
   return roomInfo;
 }
@@ -990,6 +997,10 @@ function announceRuling(s) {
   showRuling(last.b, sheet, last.row.n);
 }
 
+// "6 words out of power", when the room shows it (a correct answer only).
+const missedText = (buzz) => (buzz.points > 0 && buzz.missed
+  ? `${buzz.missed.words} word${buzz.missed.words === 1 ? '' : 's'} out of ${buzz.missed.tier}` : '');
+
 function showRuling(buzz, sheet, ruledQuestion) {
   const box = $('#ruling-toast');
   if (!box) return;
@@ -998,9 +1009,7 @@ function showRuling(buzz, sheet, ruledQuestion) {
   const mine = me && (me.displayName || me.name) === buzz.player;
   const who = mine ? 'You' : (buzz.player || sheet.teams?.[buzz.team]?.name || 'Someone');
   const points = buzz.points > 0 ? `+${buzz.points}` : buzz.points < 0 ? `−${Math.abs(buzz.points)}` : '';
-  // "6 words out of power", when the room shows it (a correct answer only).
-  const missed = correct && buzz.missed
-    ? `${buzz.missed.words} word${buzz.missed.words === 1 ? '' : 's'} out of ${buzz.missed.tier}` : '';
+  const missed = missedText(buzz);
   const mark = el('span', { className: 'rt-mark' }, correct ? '✓' : '✗');
   mark.setAttribute('aria-hidden', 'true');
   const line = el('span', { className: 'rt-line' });
@@ -1201,11 +1210,13 @@ function renderScoresheet(s) {
   // that opens with eight zeroes.
   const line = sheet.teams.map((t, i) => ({ name: t.name, points: sheet.scores[i] ?? 0 }));
   if (line.length > 2) line.sort((a, b) => b.points - a.points || a.name.localeCompare(b.name));
+  const atStake = inProtest(sheet);
   $('#ss-status').replaceChildren(
     el('span', { className: 'ss-score-label' }, s.shootout ? 'This packet' : 'Score'),
     s.shootout
       ? el('span', { className: 'ss-score-line' }, line.map((x) => `${x.name}: ${x.points}`).join(', '))
-      : scoreTable(line)
+      : scoreTable(line),
+    ...atStake
   );
   if (!wanted) { ssLastKey = ''; return; }   // collapsed: the table isn't drawn
   // State broadcasts arrive on every buzz; only redraw when the sheet changed.
@@ -1227,7 +1238,8 @@ function renderScoresheet(s) {
   const byN = new Map(sheet.rows.map((r) => [r.n, r]));
   // Only the questions the room has reached, newest first: the latest thing
   // that happened is always the top row.
-  const reached = Math.max(0, Number(sheet.current) || 0);
+  // (`through` runs past `current` when the reader goes back to an earlier one.)
+  const reached = Math.max(0, Number(sheet.current) || 0, Number(sheet.through) || 0);
   const tbody = el('tbody');
   const getValue = getValueOf(sheet);
   // Each row's running score is the latest scored row at or before it.
@@ -1264,7 +1276,10 @@ function renderScoresheet(s) {
         const desc = z.points > 0 ? `for ${z.points} ✓` : `for ${z.points} ✗`;
         // Coloured by outcome, so a neg or a power stands out at a glance.
         const kind = 'ss-' + buzzTier(z.points, getValue);
-        ev.append(el('div', { className: `ss-item ss-buzz ${kind}` }, `${z.player} (${team}) ${desc}`));
+        const item = el('div', { className: `ss-item ss-buzz ${kind}` }, `${z.player} (${team}) ${desc}`);
+        const missed = missedText(z);
+        if (missed) item.append(el('div', { className: 'ss-missed' }, missed));
+        ev.append(item);
       }
       if (row.bonus) {
         const team = sheet.teams[row.bonus.team]?.name ?? '';
@@ -1285,7 +1300,10 @@ function renderScoresheet(s) {
         const text = pr.type === 'bonus'
           ? `${pr.team} protests bonus #${pr.question}${pr.part ? `, part ${pr.part}` : ''} (answer given: "${pr.givenAnswer}")`
           : `${pr.team} protests tossup #${pr.question}${pr.position ? ` at word ${pr.position}` : ''} (answer given: "${pr.givenAnswer}")`;
-        ev.append(el('div', { className: 'ss-item ss-protest' }, text));
+        const item = el('div', { className: 'ss-item ss-protest' }, text);
+        const swing = swingText(pr, sheet);
+        if (swing) item.append(el('div', { className: 'ss-swing' }, `If upheld: ${swing}`));
+        ev.append(item);
       }
     }
     const at = scoreAt[n] || sheet.teams.map(() => 0);
@@ -1319,8 +1337,21 @@ let ssLastReached = -1;
 // not already heard, and no answer lines at all.
 // A team game's score as a table: open-tournament team names run long (and
 // carry numbers of their own -- "Alpha 2: 100, Beta 50" is a puzzle), so each
-// team gets a row and the score its own column. The leader's row stands out;
-// in a tie nobody's does. Not green or red: those say correct and wrong.
+// team gets a row and the score its own column. The leader's number is
+// bold; in a tie nobody's is.
+// What a protest could move if it's upheld: "Alpha +15 to +45, Beta −30".
+const signed = (v) => (v > 0 ? `+${v}` : String(v).replace('-', '−'));
+const swingText = (pr, sheet) => (pr.swing || []).map((x) =>
+  `${sheet.teams[x.team]?.name ?? ''} ${signed(x.lo)}${x.hi !== x.lo ? ` to ${signed(x.hi)}` : ''}`).join(', ');
+// The points in protest, with the score: a line per protest.
+function inProtest(sheet) {
+  const lines = (sheet.rows || []).flatMap((r) => (r.protests || []).map((pr) => [r.n, pr, swingText(pr, sheet)]))
+    .filter(([, , t]) => t)
+    .map(([n, pr, t]) => el('div', {}, `${pr.type === 'bonus' ? 'Bonus' : 'Tossup'} ${n}: ${t}`));
+  return lines.length ? [el('div', { className: 'ss-in-protest' },
+    el('span', { className: 'ss-score-label' }, 'Points in protest'), ...lines)] : [];
+}
+
 function scoreTable(line) {
   const top = Math.max(...line.map((x) => x.points));
   const tied = line.every((x) => x.points === top);
@@ -1342,11 +1373,11 @@ function renderFullSheet(s) {
     return;
   }
 
-  $('#sheet-title').textContent = sheet.current ? `Scoresheet through question ${sheet.current}` : 'Scoresheet';
+  $('#sheet-title').textContent = sheet.current ? `Scoresheet through question ${Math.max(sheet.current, sheet.through || 0)}` : 'Scoresheet';
   // The totals, in the same order as the columns under them.
   $('#sheet-scores').replaceChildren(...sheet.teams.map((team, i) => el('span', { className: 'sheet-total' },
     el('span', { className: 'sheet-total-name', textContent: team.name }),
-    el('span', { className: 'sheet-total-points', textContent: String(sheet.scores?.[i] ?? 0) }))));
+    el('span', { className: 'sheet-total-points', textContent: String(sheet.scores?.[i] ?? 0) }))), ...inProtest(sheet));
 
   const head = el('tr');
   head.append(el('th', { className: 'sheet-num', textContent: '#' }));

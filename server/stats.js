@@ -119,6 +119,9 @@ function aggregate(matches) {
     const live = qbj._inProgress === true;
     const tuh = num(qbj.tossups_read) || (Array.isArray(qbj.match_questions) ? qbj.match_questions.length : 0);
 
+    // A protest nobody has ruled on that could still change who won.
+    const contested = !live && protestRows([match]).some((p) => p.status === 'matters');
+
     const noBonus = gotWithoutBonus(qbj);
     const perTeam = qbj.match_teams.map((mt) => {
       const teamName = mt?.team?.name || '?';
@@ -162,13 +165,13 @@ function aggregate(matches) {
         else if (winnerIndex === i) { team.wins += 1; result = 'W'; }
         else { team.losses += 1; result = 'L'; }
       }
-      team.gameLog.push({ round, gameIndex, opponent: opp?.teamName || 'Bye', result, live, points: pt.total, oppPoints: opp?.total ?? 0, tuh, ac: pt.teamAc, bonusPoints: pt.bonusPoints, bonusesHeard: pt.bonusesHeard });
+      team.gameLog.push({ round, gameIndex, opponent: opp?.teamName || 'Bye', result, live, contested, points: pt.total, oppPoints: opp?.total ?? 0, tuh, ac: pt.teamAc, bonusPoints: pt.bonusPoints, bonusesHeard: pt.bonusesHeard });
       for (const pr of pt.playerRows) {
         const player = getPlayer(pt.teamName, pr.name);
         player.gp += tuh > 0 ? pr.tuh / tuh : 0;
         player.tuh += pr.tuh; player.points += pr.points;
         for (const [v, c] of pr.ac) player.ac.set(v, (player.ac.get(v) || 0) + c);
-        player.gameLog.push({ round, gameIndex, opponent: opp?.teamName || 'Bye', result, teamPoints: pt.total, oppPoints: opp?.total ?? 0, gameTuh: tuh, tuh: pr.tuh, ac: pr.ac, points: pr.points });
+        player.gameLog.push({ round, gameIndex, opponent: opp?.teamName || 'Bye', result, contested, teamPoints: pt.total, oppPoints: opp?.total ?? 0, gameTuh: tuh, tuh: pr.tuh, ac: pr.ac, points: pr.points });
       }
     });
 
@@ -180,7 +183,7 @@ function aggregate(matches) {
     }
     r.tossups += tuh;
 
-    games.push({ round, gameIndex, tuh, live, teams: perTeam.map((pt) => ({ name: pt.teamName, total: pt.total, bonusPoints: pt.bonusPoints, adjustment: pt.adjustment, bounceback: pt.bounceback, players: pt.playerRows })) });
+    games.push({ round, gameIndex, tuh, live, contested, teams: perTeam.map((pt) => ({ name: pt.teamName, total: pt.total, bonusPoints: pt.bonusPoints, adjustment: pt.adjustment, bounceback: pt.bounceback, players: pt.playerRows })) });
   }
 
   return { teams, players, rounds, games, answerValues };

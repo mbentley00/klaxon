@@ -3561,7 +3561,7 @@ function takeSeat(room, deviceId, holder) {
   if (!deviceId || deviceId === holder.id) return holder.id;
   const own = room.members.get(deviceId);
   if (own && (own.role === 'player' || own.role === 'pending')) {
-    store.dropMember(room, deviceId);
+    store.dropMember(room, deviceId, holder.id);
     moveSockets(room, deviceId, holder.id);
   }
   store.shareSeat(room, deviceId, holder.id);
@@ -4264,6 +4264,9 @@ io.on('connection', (socket) => {
           rosterPlayer = joinName = hit.player;
         }
       }
+      // They're that roster player from here on, whatever name this browser or
+      // their account had: nobody should have to wait for the moderator to see it.
+      if (claim) joinName = claim.player;
       // One seat per roster player: a second browser saying it is someone
       // already here plays as them, with no questions asked. A browser that
       // shared a seat and now says it is someone else goes back to its own.
@@ -4320,6 +4323,7 @@ io.on('connection', (socket) => {
       member.claim = null;
       member.rosterTeam = member.rosterPlayer = null;
       room.queue = room.queue.filter((q) => q.playerId !== member.id);
+      store.syncPhase(room);
       // A new request (not the same one reconnecting): the moderator hears it.
       if (!member.requestedAt) {
         member.requestedAt = Date.now();
@@ -4496,8 +4500,11 @@ io.on('connection', (socket) => {
       // pages have to be able to tell them apart — keyed on the cycle alone,
       // every buzz after the first on a question was silent.
       io.to(room.code).emit('buzz_pending', { cycleNo: room.cycleNo, wave: room.cycle.windowOpenedAt });
+      // Only for the window this buzz opened: a clear in the meantime starts a
+      // new one, which must not be settled early (or settled empty).
+      const opened = room.cycle;
       setTimeout(() => {
-        if (room.phase !== 'open') return; // already reset/changed
+        if (room.cycle !== opened || room.phase !== 'open') return; // already reset/changed
         const queue = store.resolveWindow(room);
         // With typed answers the clock starts only now: until the order is
         // settled nobody knows who has the floor and who is behind them.

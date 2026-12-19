@@ -191,6 +191,14 @@ function withRanks(rows, keyOf) {
   return ranks.map((r) => (counts.get(r) > 1 ? `${r}=` : `${r}`));
 }
 
+// A game with a protest nobody has ruled on that could still change who won.
+// On the served pages only: the zip keeps YellowFruit's own report.
+const CONTESTED = 'Unresolved protest that could change the result';
+const star = (stats, x) => (stats.markProtests && x?.contested ? `<abbr title="${CONTESTED}">*</abbr>` : '');
+const starNote = (stats, any) => (stats.markProtests && any ? `<p class="smallText">
+* ${CONTESTED}.
+</p>` : '');
+
 const pp20 = (points, tuh) => (tuh > 0 ? (points / tuh) * 20 : 0);
 const ppb = (bonusPoints, bonuses) => (bonuses > 0 ? bonusPoints / bonuses : 0);
 const winPct = (t) => {
@@ -217,7 +225,7 @@ ${th('PPB', { align: true, width: '7%', abbr: 'Points per bonus' })}
 </tr>`;
   const rows = sorted.map((t, i) => `<tr>
 ${td(ranks[i])}
-${td(`<a HREF=${link('teamdetail', teamAnchor(t.name))}>${esc(t.name)}</a>`)}
+${td(`<a HREF=${link('teamdetail', teamAnchor(t.name))}>${esc(t.name)}</a>${star(stats, t.gameLog.find((g) => g.contested))}`)}
 ${td(String(t.wins), { align: true })}
 ${td(String(t.losses), { align: true })}
 ${stats.anyTies ? td(String(t.ties), { align: true }) : ''}
@@ -233,6 +241,24 @@ ${rows}
 </table>`;
 }
 
+// Under the standings: the games the asterisks are about, each once.
+function contestedGames(phase, stats, link) {
+  if (!stats.markProtests) return '';
+  const games = new Map();
+  for (const t of phase.groups.flatMap((g) => g.teams)) {
+    for (const g of t.gameLog) {
+      if (g.contested) games.set(`${g.round}|${g.gameIndex}`, { ...g, team: t.name });
+    }
+  }
+  if (!games.size) return '';
+  return `\n${starNote(stats, true)}
+<ul class="smallText">
+${[...games.values()].map((g) => `<li>
+Round ${esc(g.round)}: <a HREF=${link('games', `Match_${anchor(g.round)}_${g.gameIndex}`)}>${[[g.team, g.points], [g.opponent, g.oppPoints]].sort((a, b) => b[1] - a[1]).map(([n, p]) => `${esc(n)} ${p}`).join(', ')}</a>*
+</li>`).join('\n')}
+</ul>`;
+}
+
 export function renderStandings(stats, link, pages) {
   const body = stats.phases.map((phase) => {
     const groups = phase.groups.map((g) => {
@@ -241,7 +267,7 @@ export function renderStandings(stats, link, pages) {
 ${standingsTable(g.teams, stats, link)}`;
     }).join('\n');
     return `${sectionHeader(phase.name)}
-${groups}`;
+${groups}${contestedGames(phase, stats, link)}`;
   }).join('\n');
   return pageShell('Standings', link, body, pages);
 }
@@ -401,6 +427,7 @@ ${foot}
       const gi = g.gameIndex ?? i;   // its own place, so links hold in a narrowed view
       const sorted = [...g.teams].sort((a, b) => b.total - a.total);
       const title = sorted.map((t) => `${esc(t.name)} ${t.total}`).join(', ')
+        + star(stats, g)
         + (g.live ? ' <span style="color:#c62828;font-size:.8em">&#9679; in progress</span>' : '');
       const anchorId = `Match_${anchor(r.round)}_${gi}`;
       return `<div id=${anchorId} class="boxScoreAnchor">
@@ -409,7 +436,7 @@ ${foot}
 <h3 class="boxScoreTitle">
 ${title}
 </h3>
-<p>
+${starNote(stats, g.contested)}<p>
 Tossups read: ${g.tuh}
 </p>
 <div class="boxScoreTable">
@@ -480,7 +507,7 @@ function detailContext(stats, link) {
     return ph.color ? yJ('td', [`style="background-color:${ph.color}30"`], esc(ph.name)) : yq(esc(ph.name));
   };
   const teamLink = (name, full = false) => yA(link('teamdetail', teamAnchor(name)), esc(full ? name : yTrunc(name)));
-  const scoreLink = (g, mine, theirs) => yA(link('games', `Match_${anchor(g.round)}_${g.gameIndex}`), `${mine} - ${theirs}`);
+  const scoreLink = (g, mine, theirs) => yA(link('games', `Match_${anchor(g.round)}_${g.gameIndex}`), `${mine} - ${theirs}`) + star(stats, g);
   const inOrder = (log) => [...log].sort((a, b) =>
     (Number(roundNo(a.round)) - Number(roundNo(b.round))) || String(a.round).localeCompare(String(b.round)) || (a.gameIndex - b.gameIndex));
   return { multiPhase, roundNo, stageCell, teamLink, scoreLink, inOrder };
@@ -649,7 +676,7 @@ const RENDERERS = {
 // "All teams", then each division and bracket. Never in the zip.
 export function renderReport(page, stats, link, pages = PAGES, opts = {}) {
   const fn = RENDERERS[page];
-  let html = fn ? fn(stats, link, pages) : null;
+  let html = fn ? fn({ ...stats, markProtests: pages === PAGES }, link, pages) : null;
   if (html && opts.views?.length > 1) {
     const items = opts.views.map((v) => (v.current
       ? `<strong aria-current="page">${esc(v.label)}</strong>`

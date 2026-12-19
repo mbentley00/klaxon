@@ -973,6 +973,8 @@ button.active { background: var(--accent-fill); color: var(--on-accent); }
 /* A buzz reads by colour before it reads by word: red neg, green get, a
    solid green chip for a power. */
 .scoresheet .ss-buzz { padding: 1px 6px; border-left: 3px solid transparent; border-radius: 2px; }
+/* How far out of power a correct buzz was: a line of its own under it. */
+.scoresheet .ss-missed { font-size: .85em; font-weight: 400; }
 .scoresheet .ss-neg { background: var(--bad-bg); border-left-color: var(--bad); color: var(--bad); }
 .scoresheet .ss-get { background: var(--ok-bg); border-left-color: var(--ok); color: var(--ok-deep); }
 .scoresheet .ss-power { background: var(--mine-fill); border-left-color: var(--ok-deep); color: var(--on-mine); font-weight: 600; }
@@ -980,18 +982,16 @@ button.active { background: var(--accent-fill); color: var(--on-accent); }
 .scoresheet .ss-part-got { color: var(--ok-deep); font-weight: 700; }
 .scoresheet .ss-part-miss { color: var(--bad); font-weight: 700; }
 .scoresheet .ss-score-line { color: var(--ss-ink); }
-/* The score as a table (team games): a row per team, the leader picked out. */
+/* The score as a table (team games): a row per team. Only the leader's number
+   is bold: a highlighted row under the buzzer read as that team buzzing in. */
 .scoresheet .ss-score-table { width: 100%; border-collapse: collapse; font-size: 1rem; font-weight: 400; text-align: left; }
-.scoresheet .ss-score-table th { padding: 5px 8px; font-weight: 400; color: var(--ss-muted); overflow-wrap: anywhere; }
+.scoresheet .ss-score-table th { padding: 5px 8px; font-weight: 400; color: var(--ss-ink); overflow-wrap: anywhere; }
 .scoresheet .ss-score-table td {
   width: 1%; padding: 5px 8px; text-align: right; white-space: nowrap;
-  font-family: var(--mono); font-size: 1.2rem; font-variant-numeric: tabular-nums; color: var(--ss-muted);
+  font-family: var(--mono); font-size: 1.2rem; font-variant-numeric: tabular-nums; color: var(--ss-ink);
 }
 .scoresheet .ss-score-table tr + tr > * { border-top: 1px solid var(--ss-line); }
-.scoresheet .ss-score-table tr.lead { background: var(--lead-bg); }
-.scoresheet .ss-score-table tr.lead th { font-weight: 700; color: var(--ss-ink-strong); }
-.scoresheet .ss-score-table tr.lead td { font-weight: 700; color: var(--lead); }
-.scoresheet .ss-score-table.tied th, .scoresheet .ss-score-table.tied td { color: var(--ss-ink); }
+.scoresheet .ss-score-table tr.lead td { font-weight: 700; }
 /* Which scores these are. The leaderboard below carries the other kind. */
 .scoresheet .ss-score-label {
   display: block; font-family: var(--mono); font-size: .66rem; font-weight: 600;
@@ -1122,6 +1122,9 @@ body.compact .scoresheet { display: none; }
 }
 
 .scoresheet .ss-protest { color: var(--warn); font-style: italic; }
+.scoresheet .ss-swing { font-style: normal; font-weight: 600; }
+/* Under the score: what each open protest could move. */
+.ss-in-protest { flex-basis: 100%; margin-top: 8px; font-family: var(--sans); font-size: .85rem; font-weight: 400; text-align: left; color: var(--warn); overflow-wrap: anywhere; }
 
 /* Scoresheet header row: score line + the player's own hide/show toggle. */
 .scoresheet .ss-head { display: flex; align-items: center; justify-content: center; gap: 10px; margin: 0 0 10px; flex-wrap: wrap; }
@@ -1789,6 +1792,8 @@ body.compact #shootout-view, body.compact #chat-view, body.compact #session-view
 .help details p { margin-top: 0; margin-bottom: 12px; }
 
 /* A row of equal buttons: they share the width, and stack on a phone. */
+/* Join and Back, down a list of rooms: one width. */
+.btnlink.tp-join { min-width: 6.2em; justify-content: center; }
 .row.even > .btnlink, .row.even > button { flex: 1 1 220px; justify-content: center; text-align: center; }
 /* A quiet "read more" link under a row of buttons. */
 .help-link { margin: 12px 0 0; font-weight: 600; }

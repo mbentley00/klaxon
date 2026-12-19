@@ -929,12 +929,12 @@ export function powerMarginOn(room) {
   const t = room.tournamentCode ? tournaments.get(room.tournamentCode) : null;
   return t ? t.powerMargin === true : room.settings.powerMargin === true;
 }
-// Onto the correct buzz of the question being read and the one before: the
-// only two a page still announces (see announceRuling in room.js).
+// Onto every correct buzz of the game: the pop-up shows the latest, and the
+// players' scoresheet keeps them all.
 export function addPowerMargins(room, missedPowers) {
   const sheet = room.scoresheet;
   if (!sheet || !Array.isArray(missedPowers) || !powerMarginOn(room)) return;
-  for (const row of sheet.rows.filter((r) => r.n >= sheet.current - 1)) {
+  for (const row of sheet.rows) {
     const missed = missedPowers.find((m) => Number(m?.cycle) === row.n);
     const buzz = row.buzzes.find((b) => b.points > 0);
     const words = Math.floor(Number(missed?.words));
@@ -1265,6 +1265,7 @@ export function removePlayer(room, playerId) {
   if (!m || m.role !== 'player') return false;
   room.members.delete(playerId);
   room.queue = room.queue.filter((q) => q.playerId !== playerId);
+  syncPhase(room);
   pushLog(room, { type: 'remove_player', playerId, name: m.name });
   return true;
 }
@@ -1286,6 +1287,7 @@ export function removeAllPlayers(room) {
   const ids = [...room.members.values()].filter((m) => m.role === 'player').map((m) => m.id);
   for (const id of ids) room.members.delete(id);
   room.queue = [];
+  syncPhase(room);
   if (ids.length) pushLog(room, { type: 'remove_all_players', count: ids.length });
   return ids;
 }
@@ -1502,10 +1504,20 @@ export function seatHolderByName(room, team, name) {
   return null;
 }
 
-// A browser's own member, given up for the seat it now shares.
-export function dropMember(room, playerId) {
+// A browser's own member, given up for the seat it now shares. A buzz it made
+// goes with it to that seat (`heir`): it is the same person's.
+export function dropMember(room, playerId, heir = null) {
   if (!room.members.delete(playerId)) return false;
+  if (heir) {
+    for (const b of room.cycle.collected) if (b.playerId === playerId) b.playerId = heir;
+    const mine = room.queue.find((q) => q.playerId === playerId);
+    if (mine && !room.queue.some((q) => q.playerId === heir)) {
+      mine.playerId = heir;
+      mine.name = displayName(room.members.get(heir));
+    }
+  }
   room.queue = room.queue.filter((q) => q.playerId !== playerId);
+  syncPhase(room);
   return true;
 }
 
@@ -1639,7 +1651,8 @@ export function seatPlayers(room) {
 
 // Attach every unassigned buzzer to the roster player whose name matches what
 // that person typed on the join gate (case- and punctuation-insensitive, and
-// also matching on first name when that's unambiguous). Names nobody matches
+// also matching on first name when that's unambiguous and nothing says it's
+// someone else: another surname, or another team). Names nobody matches
 // are left for the moderator to assign by hand — a guess that pins the wrong
 // name to a buzzer would be worse than leaving it blank.
 export function autoLinkRosterPlayers(room) {
@@ -1671,7 +1684,10 @@ export function autoLinkRosterPlayers(room) {
     }
   }
   for (const member of room.members.values()) {
-    if (member.role !== 'player' || member.rosterPlayer) continue;
+    // (Someone who picked themselves off the roster is that player or nobody
+    // here: between rounds the room still has the last game's teams, and Darren
+    // Kellis, early for the next game, was linked to its Darren Petrosino.)
+    if (member.role !== 'player' || member.rosterPlayer || member.claim) continue;
     // The name the last game knew them by first (see nextGame), else their own.
     const typed = norm(member.knownAs || member.name);
     if (!typed) continue;
@@ -1680,7 +1696,15 @@ export function autoLinkRosterPlayers(room) {
     let matches = pool.filter((c) => norm(c.player) === typed);
     if (matches.length === 0) {
       const first = typed.split(' ')[0];
-      matches = pool.filter((c) => norm(c.player).split(' ')[0] === first);
+      const last = typed.split(' ').slice(1).pop() || '';
+      matches = pool.filter((c) => {
+        const [cFirst, ...rest] = norm(c.player).split(' ');
+        const cLast = rest.pop() || '';
+        // "Darren" or "Darren K" may be Darren Kellis; "Darren Petrosino" isn't.
+        return cFirst === first && (!last || !cLast || cLast.startsWith(last) || last.startsWith(cLast));
+      });
+      // A tournament's teams are picked from its list, so another team is another person.
+      if (room.tournamentCode && memberTeam) matches = matches.filter((c) => norm(c.team) === memberTeam);
     }
     if (matches.length > 1 && memberTeam) {
       const onTeam = matches.filter((c) => norm(c.team) === memberTeam);
@@ -1719,6 +1743,10 @@ export function setMemberTeam(room, playerId, team) {
     // assignment: confirming what they already were keeps them captain.
     if (norm(effectiveTeam(member)) !== norm(name)) member.isCaptain = false;
     member.assignedTeam = name;
+    // The moderator's word beats a link to a player on another team.
+    if (member.rosterTeam && norm(member.rosterTeam) !== norm(name)) {
+      member.rosterTeam = member.rosterPlayer = null;
+    }
   }
   refreshQueueNames(room);
   pushLog(room, { type: 'set_member_team', playerId, team: member.assignedTeam });
@@ -1802,7 +1830,8 @@ export function assignRosterPlayer(room, playerId, team, player) {
 
 // What everyone should be shown (and told) when this buzzer goes off: the
 // roster player once assigned, otherwise whatever they typed on the join gate.
-export const displayName = (member) => member?.rosterPlayer || member?.knownAs || member?.name || '?';
+// (A roster player whose team isn't in this game yet has only the claim.)
+export const displayName = (member) => member?.rosterPlayer || member?.claim?.player || member?.knownAs || member?.name || '?';
 
 // A room as the stats pages name it: its friendly name and the people reading
 // in it (connected ones first; if nobody is connected, whoever last was).
@@ -1841,6 +1870,16 @@ export function describeRoom(code) {
 //    ('open' -> 'locked') so no one else can buzz until a staff reset.
 //  - Queue mode: phase stays 'open' so buzzes keep accumulating; staff pop the
 //    head ("next") or clear the whole queue, and players may withdraw.
+
+// The one rule between the two: outside queue mode the buzzers are locked while
+// a buzz is waiting on the moderator, and only then. Called wherever a buzz can
+// leave the queue, and again before anyone reads the phase, so the players can
+// never be told LOCKED in a room the moderator sees as clear.
+export function syncPhase(room) {
+  if (!room.queue.length) room.lastBuzzAt = null;
+  room.phase = !room.settings.queueMode && room.queue.length ? 'locked' : 'open';
+  return room.phase;
+}
 
 // Manual "reset the buzzer" / "clear queue": empty it and reopen buzzers.
 //
@@ -2010,6 +2049,7 @@ export function withdraw(room, playerId, { byPlayer = false, by = null } = {}) {
 
   room.queue = room.queue.filter((q) => q.playerId !== playerId);
   if (room.queue.length === before) return { ok: false };
+  syncPhase(room);
 
   // Only a FREE one starts the wait; one they were charged for doesn't buy
   // them another ration.
@@ -2070,7 +2110,7 @@ export function recordBuzz(room, { playerId, clampedTime, arrival }) {
     logBuzzAttempt(room, member, { clampedTime, arrival, accepted: false, reason });
     return { accepted: false, reason };
   };
-  if (room.phase !== 'open') {
+  if (syncPhase(room) !== 'open') {
     // Locked to an earlier buzz: still worth remembering that they tried.
     logBuzzAttempt(room, member, { clampedTime, arrival, accepted: false, reason: 'locked' });
     return { accepted: false, reason: 'not_open' };
@@ -2187,6 +2227,7 @@ export function resolveWindow(room) {
   const base = head ?? (buzzes.length ? buzzes[0].clampedTime : 0);
   for (const b of buzzes) {
     if (room.queue.some((q) => q.playerId === b.playerId)) continue; // already queued
+    if (!room.members.has(b.playerId)) continue;                     // left in the meantime
     room.queue.push({
       playerId: b.playerId,
       name: displayName(room.members.get(b.playerId)),
@@ -2200,7 +2241,8 @@ export function resolveWindow(room) {
   // Stamped once per unresolved queue: the "is the buzzer stuck?" clock that
   // gates player alerts runs from the FIRST buzz still waiting on the reader.
   if (room.lastBuzzAt == null && room.queue.length) room.lastBuzzAt = Date.now();
-  if (!room.settings.queueMode) room.phase = 'locked';
+  syncPhase(room);
+  if (!room.queue.length) return room.queue;
   pushLog(room, { type: 'buzz', cycleNo: room.cycleNo, head: room.queue[0]?.playerId, size: room.queue.length });
   return room.queue;
 }
@@ -2322,7 +2364,7 @@ export function setOptions(room, opts = {}) {
     room.settings.answerGraceSeconds = clampNum(opts.answerGraceSeconds, 0, 10, DEFAULTS.answerGraceSeconds);
   }
   // Leaving queue mode collapses any queue back to the standard locked state.
-  if (!room.settings.queueMode && room.queue.length) room.phase = 'locked';
+  syncPhase(room);
   pushLog(room, { type: 'set_options', settings: room.settings });
   persistRooms(room);
 }
@@ -2531,7 +2573,7 @@ export function publicState(room) {
     code: room.code,
     name: room.name,
     tournamentCode: room.tournamentCode,
-    phase: room.phase,
+    phase: syncPhase(room),
     cycleNo: room.cycleNo,
     gameNumber: room.gameNumber || 1,
     settings: room.settings,
@@ -3146,13 +3188,79 @@ export function activeTeams(room) {
 //
 // So the sheet holds only: team + player names, and per question (a) which
 // players buzzed and what it was worth, (b) the bonus parts' points, and (c)
-// running totals — and ONLY up to the question the reader is on (the events
-// on that one are what the room is hearing judged live, exactly as MODAQ's
-// own Events panel shows them). A reader who jumps ahead by mistake (Next
-// twice, the question chooser, a stray click that scores a later tossup)
-// reveals nothing: rows past the current question are never sent, and the
-// sheet is rebuilt from scratch on every update rather than accumulated, so
-// it retracts the moment they navigate back.
+// running totals — and ONLY up to the furthest question the room has reached
+// (the events on the current one are what the room is hearing judged live,
+// exactly as MODAQ's own Events panel shows them). Going back to an earlier
+// question keeps the later results and the score: the room saw them happen.
+// A reader who jumps ahead by mistake (the question chooser) hasn't taken the
+// room there, so that retracts the moment they navigate back (see sheetReach).
+function sheetReach(prev, match, current) {
+  if (!prev) return current;
+  const asked = (n) => (Array.isArray(match?.match_questions) ? match.match_questions : [])
+    .some((q) => Number(q?.question_number) === n && (q.buzzes?.length ?? 0) > 0);
+  const names = (list) => JSON.stringify(list);
+  const same = names(prev.teams.map((t) => t.name))
+    === names((match?.match_teams || []).slice(0, SCORESHEET_MAX_TEAMS).map((mt) => label(mt?.team?.name)));
+  // Another game, or this one started over.
+  if (!same || (current <= 1 && !(match?.match_questions || []).some((q) => q?.buzzes?.length))) return current;
+  // (A sheet saved before this was kept has only where it was.)
+  const reached = Number(prev.reach ?? prev.through) || 0;
+  if (current <= reached) return reached;
+  // Read on to, one question at a time; or, after a deliberate skip, read on
+  // from a question that was played.
+  if (current === reached + 1 || (current === prev.current + 1 && asked(prev.current))) return current;
+  return reached;
+}
+
+// What a protest could move, as [{ team, lo, hi }] in points, if it is upheld.
+// Follows resolution.js (ACF H.12.1): the team gets what its answer was worth
+// and up to a full bonus, and what the other side scored on the question goes.
+// MODAQ sends what the answer was worth where it was given (`value`) and what
+// the bonus can pay (`bonusValue`); Klaxon's own scoresheet knows neither, so
+// the value is anything this game has paid.
+function protestSwing(p, row, teams, { values, bonusMax }) {
+  const me = teams.findIndex((t) => t.name === label(p.team));
+  if (me < 0) return [];
+  const out = new Map();
+  const add = (team, lo, hi) => {
+    const was = out.get(team) || { lo: 0, hi: 0 };
+    out.set(team, { lo: was.lo + lo, hi: was.hi + hi });
+  };
+  const controller = row.bonus?.team ?? -1;
+  if (p.type === 'bonus') {
+    const i = pts(p.part) - 1;
+    const got = row.bonus?.parts?.[i] ?? 0;
+    if (controller >= 0 && me !== controller) {
+      if (got) add(controller, -got, -got);
+    } else if (!got) {
+      const value = pts(p.value) || 10;
+      add(me, value, value);
+    }
+  } else {
+    const undoBonus = () => {
+      if (!row.bonus) return;
+      if (row.bonus.total) add(controller, -row.bonus.total, -row.bonus.total);
+      if (row.bonus.bounceback) add(1 - controller, -row.bonus.bounceback, -row.bonus.bounceback);
+    };
+    const own = row.buzzes.filter((b) => b.team === me).pop();
+    const right = row.buzzes.find((b) => b.points > 0);
+    if (own && own.points > 0) {
+      // Their own answer, ruled right: what they got for it is at stake.
+      add(me, -own.points, -own.points);
+      undoBonus();
+    } else {
+      if (right) { add(right.team, -right.points, -right.points); undoBonus(); }
+      // Without an answer of their own, they're protesting the other side's.
+      if (own || !right) {
+        const wrong = own ? own.points : 0;
+        const lo = pts(p.value) || values[0], hi = pts(p.value) || values[values.length - 1];
+        add(me, lo - wrong, hi - wrong + (p.bonusValue == null ? bonusMax : Math.max(0, pts(p.bonusValue))));
+      }
+    }
+  }
+  return [...out].filter(([, s]) => s.lo || s.hi).map(([team, s]) => ({ team, ...s }));
+}
+
 // How far behind the room a revealed question runs, unless the director says
 // otherwise. See questionLag on the tournament.
 const DEFAULT_QUESTION_LAG = 2;
@@ -3177,9 +3285,8 @@ const pts = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 // something later. So either is released only for a cycle the room has
 // DEMONSTRABLY finished:
 //
-//   * never the question being read, nor any later one: the ceiling is clamped
-//     to `current - 1` every time the sheet is built, so navigating back
-//     re-hides whatever the reader had moved past;
+//   * never the furthest question the room has reached, nor any later one: the
+//     ceiling is clamped to one before it every time the sheet is built;
 //   * a cycle with a recorded buzz was played in front of the room, so
 //     everything up to the last such cycle is released — this is what lets a
 //     reconnecting or co-reading moderator pick up where the sheet left off;
@@ -3200,13 +3307,15 @@ const answerLine = (v) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, 3
 // reads the question as it was read to them.
 const questionText = (v) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, 4000);
 
-function revealCeiling(room, match, through, hasContent, now = Date.now()) {
+// `shown` is how far down the sheet goes (see setScoresheet): past `through`
+// when the reader has gone back to an earlier question.
+function revealCeiling(room, match, through, hasContent, shown = through, now = Date.now()) {
   if (!room) return 0;
   const key = JSON.stringify((Array.isArray(match?.match_teams) ? match.match_teams : [])
     .slice(0, SCORESHEET_MAX_TEAMS).map((mt) => label(mt?.team?.name)));
   let g = room.catGate;
   // A different game (or a game restarted at question 1) releases nothing yet.
-  if (!g || typeof g !== 'object' || g.key !== key || through <= 1) {
+  if (!g || typeof g !== 'object' || g.key !== key || shown <= 1) {
     g = room.catGate = { key, played: 0, question: 0, since: now };
   }
   if (g.question !== through) {
@@ -3222,13 +3331,13 @@ function revealCeiling(room, match, through, hasContent, now = Date.now()) {
   // Cycles with a buzz on the record were heard by the room, full stop.
   for (const q of Array.isArray(match?.match_questions) ? match.match_questions : []) {
     const n = Number(q?.question_number);
-    if (!Number.isFinite(n) || n < 1 || n >= through) continue;
+    if (!Number.isFinite(n) || n < 1 || n >= shown) continue;
     if ((Array.isArray(q.buzzes) ? q.buzzes.length : 0) > 0) g.played = Math.max(g.played, n);
   }
-  return hasContent ? Math.max(0, Math.min(g.played, through - 1)) : 0;
+  return hasContent ? Math.max(0, Math.min(g.played, shown - 1)) : 0;
 }
 
-export function buildPlayerScoresheet(match, currentQuestion, hasBonuses = true, protests = [], categories = [], ceiling = 0, answers = [], questionTexts = [], questionCeiling = 0) {
+export function buildPlayerScoresheet(match, currentQuestion, hasBonuses = true, protests = [], categories = [], ceiling = 0, answers = [], questionTexts = [], questionCeiling = 0, reach = 0, regulation = 0) {
   // Protests, whitelisted field by field. Everything here was said out loud in
   // the room (who protested, on what, the answer they gave) — the moderator's
   // free-text reasoning stays out.
@@ -3244,7 +3353,8 @@ export function buildPlayerScoresheet(match, currentQuestion, hasBonuses = true,
       question: pts(p.question) || null,
       part: p.part == null ? null : pts(p.part),
       position: p.position == null ? null : pts(p.position),
-      givenAnswer: label(p.givenAnswer)
+      givenAnswer: label(p.givenAnswer),
+      raw: p
     });
   }
   if (!match || typeof match !== 'object' || !Array.isArray(match.match_teams)) return null;
@@ -3259,7 +3369,9 @@ export function buildPlayerScoresheet(match, currentQuestion, hasBonuses = true,
   const teamIndex = (name) => teams.findIndex((t) => t.name === label(name));
 
   const cur = Number(currentQuestion);
-  const through = Number.isFinite(cur) && cur >= 1 ? Math.floor(cur) : 0;
+  const current = Number.isFinite(cur) && cur >= 1 ? Math.floor(cur) : 0;
+  // The rows go as far as the room has been, wherever the reader is now.
+  const through = Math.max(current, reach);
   // How many tossup rows the game has (MODAQ lists them all, later ones with
   // the score carried forward). Never fewer than the rows we send.
   const total = Math.max(through, Math.min(SCORESHEET_MAX_ROWS, Math.floor(Number(match.tossups_read)) || 0));
@@ -3268,6 +3380,9 @@ export function buildPlayerScoresheet(match, currentQuestion, hasBonuses = true,
   // One running total per side, however many there are.
   const totals = teams.map(() => 0);
   const rows = [];
+  // What a right answer has been worth in this game, least first.
+  const paid = [...new Set(questions.flatMap((q) => (q?.buzzes || []).map((b) => pts(b?.result?.value))))]
+    .filter((v) => v > 0).sort((a, b) => a - b);
   for (const q of questions) {
     const n = Number(q?.question_number);
     if (!Number.isFinite(n) || n < 1 || n > through) continue;
@@ -3325,14 +3440,20 @@ export function buildPlayerScoresheet(match, currentQuestion, hasBonuses = true,
       category: cat || null,
       answer: answer || null,
       question: text || null,
-      protests: protestsByCycle.get(n) || [],
+      protests: (protestsByCycle.get(n) || []).map(({ raw, ...p }) => ({
+        ...p,
+        swing: protestSwing(raw, { buzzes, bonus }, teams, {
+          values: paid.length ? paid : [10],
+          bonusMax: hasBonuses && !(regulation && n > regulation) ? 30 : 0
+        })
+      })),
       scores: [...totals]
     });
   }
   rows.sort((a, b) => a.n - b.n);
   // hasBonuses: the packet has bonuses and the format reads them, so a protest
   // has to say whether it is about the tossup or the bonus.
-  return { teams, rows, through, current: through, total, hasBonuses: !!hasBonuses, scores: [...totals], at: Date.now() };
+  return { teams, rows, through, reach: reach || current, current, total, hasBonuses: !!hasBonuses, scores: [...totals], at: Date.now() };
 }
 
 /**
@@ -3352,7 +3473,7 @@ export function protestableCycle(room, wanted) {
   const current = Number(sheet?.current);
   if (!sheet || !Number.isFinite(current) || current < 1) return { error: 'no_question' };
   const n = wanted == null ? current : Math.floor(Number(wanted));
-  if (!Number.isFinite(n) || n < 1 || n > current) return { error: 'no_question' };
+  if (!Number.isFinite(n) || n < 1 || n > Math.max(current, Number(sheet.through) || 0)) return { error: 'no_question' };
   const row = (sheet.rows || []).find((r) => r.n === n);
   const played = (row?.buzzes?.length ?? 0) > 0 || !!row?.bonus || !!row?.thrownOut;
   if (!played) return { error: 'not_started' };
@@ -3379,6 +3500,7 @@ export function setScoresheet(room, match, currentQuestion, hasBonuses = true, p
     persistRooms(room);
     return { ok: true };
   }
+  const prevSheet = room.scoresheetPacket === packetId ? room.scoresheet : null;
   room.scoresheetPacket = packetId;
   // The reader's page sends the WHOLE packet's categories; the gate decides how
   // far down them the room may see, and only when the director asked for them.
@@ -3391,6 +3513,7 @@ export function setScoresheet(room, match, currentQuestion, hasBonuses = true, p
     : [];
   const cur = Number(currentQuestion);
   const through = Number.isFinite(cur) && cur >= 1 ? Math.floor(cur) : 0;
+  const reach = sheetReach(prevSheet, match, through);
   // A shootout runs over several packets in one sitting, so a new game is a
   // new PACKET rather than the end of the session: bank what the last one
   // finished with before the scoresheet is replaced by an empty game. A room
@@ -3401,13 +3524,13 @@ export function setScoresheet(room, match, currentQuestion, hasBonuses = true, p
   const reveal = questionRevealFor(room);
   const texts = reveal && Array.isArray(questions) ? questions.slice(0, CATEGORY_MAX).map(questionText) : [];
   const ceiling = revealCeiling(room, match, through,
-    cats.length > 0 || answerLines.length > 0 || texts.length > 0);
+    cats.length > 0 || answerLines.length > 0 || texts.length > 0, Math.max(through, reach));
   // The question text sits further back than the rest: the gate says the room
   // has finished the cycle, and the lag keeps it that many questions behind
   // besides.
   const questionCeiling = texts.length ? Math.max(0, ceiling - reveal.lag) : 0;
   room.scoresheet = buildPlayerScoresheet(match, currentQuestion, hasBonuses, protests, cats, ceiling,
-    answerLines, texts, questionCeiling);
+    answerLines, texts, questionCeiling, reach, Number(room.regulation) || 0);
   // How many tossups the game has: the reader sends one category entry per
   // tossup, whether or not players see categories. A count only, nothing more.
   // Regulation when the packet is longer: the rest are overtime questions (a
