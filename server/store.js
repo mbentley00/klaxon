@@ -202,6 +202,7 @@ export function hydrate({ tournaments: tournamentRecords = [], rooms: roomRecord
       playerErrata: t.playerErrata === true,
       playerNotes: t.playerNotes === true,
       powerMargin: t.powerMargin === true,
+      buzzRank: t.buzzRank === true,
       gameday: t.gameday === true,
       questionLag: clampNum(t.questionLag, 0, 20, DEFAULT_QUESTION_LAG)
     });
@@ -384,7 +385,7 @@ export function bucketForRoom(room) {
 }
 
 export function createTournament({ name, schedule = [], defaults = {}, format = {}, requireReaderAccounts = false, date = '', listed = false, playerScoresheet = true, scoresheetCategories = false, buzzPoints = false, playtest = false,
-  showQuestions = false, questionLag = DEFAULT_QUESTION_LAG, playerErrata = false, playerNotes = false, powerMargin = false, gameday = false }) {
+  showQuestions = false, questionLag = DEFAULT_QUESTION_LAG, playerErrata = false, playerNotes = false, powerMargin = false, buzzRank = false, gameday = false }) {
   let code;
   do { code = roomCode(5); } while (tournaments.has(code));
   const t = {
@@ -442,6 +443,9 @@ export function createTournament({ name, schedule = [], defaults = {}, format = 
     // A correct answer's pop-up says how many words out of power (or
     // superpower) the buzz was (see powerMarginOn). Off by default.
     powerMargin: powerMargin === true,
+    // Where each correct buzz stands among every room's on that tossup, live
+    // (see buzzRank.js). Off by default.
+    buzzRank: buzzRank === true,
     // Team phones on the tables at an in-person tournament (see gameday.js).
     // Off by default.
     gameday: gameday === true,
@@ -923,8 +927,9 @@ export function livePlayerNote(room) {
 }
 
 // --- words out of power ------------------------------------------------------
-// "6 words out of power" under a correct answer's pop-up on the players' pages.
-// MODAQ's page counts them (Tossup.getMissedPower there); the tournament's
+// "6 words out of power", or "3 words still in power", under a correct answer's
+// pop-up on the players' pages. MODAQ's page counts them (Tossup.getMissedPower
+// and getPowerLeft there); the tournament's
 // choice in its rooms, the room's own elsewhere.
 export function setPowerMargin(tournament, enabled) {
   tournament.powerMargin = enabled === true;
@@ -944,11 +949,32 @@ export function addPowerMargins(room, missedPowers) {
   for (const row of sheet.rows) {
     const missed = missedPowers.find((m) => Number(m?.cycle) === row.n);
     const buzz = row.buzzes.find((b) => b.points > 0);
-    const words = Math.floor(Number(missed?.words));
-    if (!buzz || !(words >= 1 && words < 1000)) continue;
-    buzz.missed = { tier: missed.tier === 'superpower' ? 'superpower' : 'power', words };
+    if (!buzz || !missed) continue;
+    const count = (m, least) => {
+      const words = m?.words == null ? NaN : Math.floor(Number(m.words));
+      return words >= least && words < 1000 ? { tier: m.tier === 'superpower' ? 'superpower' : 'power', words } : null;
+    };
+    const out = count(missed, 1), left = count(missed.left, 0);
+    if (out) buzz.missed = out;
+    if (left) buzz.left = left;   // 0: the last word before the mark
   }
 }
+
+// --- live buzz rank ----------------------------------------------------------
+// Drawn on the players' scoresheet, so not without it; and only MODAQ's team
+// games say which word a buzz came on.
+export function setBuzzRank(tournament, enabled) {
+  tournament.buzzRank = enabled === true;
+  persistTournament(tournament);
+  return tournament.buzzRank;
+}
+export const buzzRankSet = (code) => tournaments.get(code)?.buzzRank === true;
+export function buzzRankOn(room) {
+  return !!room?.tournamentCode && buzzRankSet(room.tournamentCode) && !!room.settings.modaqMode
+    && !room.settings.scoreSheet && !room.settings.shootout && !room.correctionOf && playerScoresheetOn(room);
+}
+let buzzRanks = () => null;
+export const setBuzzRankSource = (fn) => { buzzRanks = fn; };   // buzzRank.js reads rooms from here
 
 export function playerErrataOn(room) {
   const t = room?.tournamentCode ? tournaments.get(room.tournamentCode) : null;
@@ -2606,6 +2632,8 @@ export function publicState(room) {
     // (Not while a festivus room plays an audio or visual packet: the sheet
     // would be the last text packet's game.)
     scoresheet: playerScoresheetOn(room) && !gridOn ? room.scoresheet || null : null,
+    // question -> how its correct buzz ranks against the other rooms' (or null).
+    buzzRanks: buzzRanks(room),
     // Tonight's running totals, per player (see eveningSummary); null when off.
     evening: playerScoresheetOn(room) && !fv ? eveningSummary(room) : null,
     queue: room.queue,
@@ -2910,7 +2938,7 @@ const OPTION_LABELS = {
   queueMode: 'buzzer queue', allowWithdraw: 'withdrawals', autoClear: 'auto-clear',
   typedAnswers: 'typed answers', lockedAnswers: 'committed answers',
   requireTeam: 'team required', playerAlerts: 'player alerts',
-  playerNotes: 'notes to players', powerMargin: 'words out of power',
+  playerNotes: 'notes to players', powerMargin: 'words in or out of power',
   modaqMode: 'MODAQ', modaqLite: 'MODAQ lite', shootout: 'shootout'
 };
 

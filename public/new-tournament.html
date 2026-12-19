@@ -88,7 +88,7 @@
       <label class="toggle"><input type="checkbox" id="so-player-notes" />
         <span>Show players a tossup’s note, such as “Description acceptable” <span class="hint">The moderator confirms each one.</span></span></label>
       <label class="toggle" id="so-power-margin-row"><input type="checkbox" id="so-power-margin" />
-        <span>On a correct answer, show players how many words out of power the buzz was</span></label>
+        <span>On a correct answer, show players how many words were left in power, or how far out of power the buzz was</span></label>
       <label class="select-label" for="so-notes">Notes for the players <span class="optional">optional</span></label>
       <textarea id="so-notes" class="field" rows="3" maxlength="2000"
         placeholder="e.g. what you're playtesting"></textarea>
@@ -118,7 +118,9 @@
       <label class="toggle"><input type="checkbox" id="fmt-player-notes" />
         <span>Show players a tossup’s note, such as “Description acceptable” <span class="hint">MODAQ only. The moderator confirms each one.</span></span></label>
       <label class="toggle" id="fmt-power-margin-row"><input type="checkbox" id="fmt-power-margin" />
-        <span>On a correct answer, show players how many words out of power the buzz was <span class="hint">MODAQ only.</span></span></label>
+        <span>On a correct answer, show players how many words were left in power, or how far out of power the buzz was <span class="hint">MODAQ only.</span></span></label>
+      <label class="toggle" id="fmt-buzz-rank-row"><input type="checkbox" id="fmt-buzz-rank" />
+        <span>Show players each correct buzz’s live rank, such as “2nd of 7 rooms” <span class="hint">MODAQ only. Changes as other rooms get through the tossup.</span></span></label>
       <label class="toggle"><input type="checkbox" id="fmt-gameday" />
         <span>Team phones for an in-person tournament <span class="hint">One phone per team on the table: score, notes, protests and the next room.</span></span></label>
       <!-- Playtest mode is hidden for now (the checkbox stays, unticked, for new-tournament.js). -->

@@ -38,6 +38,7 @@ import { summarizeQbj, summarizeModaq } from './gamesummary.js';
 import * as gameEnd from './gameEnd.js';
 import * as gameday from './gameday.js';
 import * as festivus from './festivus.js';
+import * as buzzRank from './buzzRank.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -226,12 +227,15 @@ app.get('/api/rooms-summary', (req, res) => {
     const room = store.getRoom(code);
     if (!room) continue;
     const members = [...room.members.values()];
+    const t = room.tournamentCode ? store.getTournament(room.tournamentCode) : null;
     rooms.push({
       code: room.code,
       name: room.name,
       players: members.filter((m) => m.role === 'player' && m.connected).length,
       // Which reader view to open it in (the home page's rooms you've created).
-      modaq: !!room.settings.modaqMode
+      modaq: !!room.settings.modaqMode,
+      // The list groups a tournament's rooms under its name.
+      tournament: t ? { code: t.code, name: t.name } : null
     });
   }
   res.json({ rooms });
@@ -284,6 +288,7 @@ app.post('/api/tournaments', ah(async (req, res) => {
     playerErrata: req.body?.playerErrata === true,
     playerNotes: req.body?.playerNotes === true,
     powerMargin: req.body?.powerMargin === true,
+    buzzRank: req.body?.buzzRank === true,
     gameday: req.body?.gameday === true
   });
   // Whoever makes a tournament can read in it.
@@ -615,6 +620,7 @@ app.get('/api/tournaments/:code', (req, res) => {
     playerErrata: t.playerErrata === true,
     playerNotes: t.playerNotes === true,
     powerMargin: t.powerMargin === true,
+    buzzRank: t.buzzRank === true,
     gameday: t.gameday === true
   });
 });
@@ -1087,6 +1093,10 @@ app.patch('/api/tournaments/:code/settings', ah(async (req, res) => {
   // The rooms are sent their state below, with the name.
   if (typeof b.playerNotes === 'boolean') store.setPlayerNotes(t, b.playerNotes);
   if (typeof b.powerMargin === 'boolean') store.setPowerMargin(t, b.powerMargin);
+  if (typeof b.buzzRank === 'boolean' && b.buzzRank !== (t.buzzRank === true)) {
+    store.setBuzzRank(t, b.buzzRank);
+    buzzRank.reload(t.code);   // games went by while it was off
+  }
   if (typeof b.gameday === 'boolean' && b.gameday !== (t.gameday === true)) {
     gameday.setOn(t, b.gameday);
     gamedayNews(t);
@@ -1505,7 +1515,9 @@ app.put('/api/tournaments/:code/exports/:filename/removed', ah(async (req, res) 
   const t = tournamentOr(res, req.params.code); if (!t) return;
   if (!directorOk(t, req.body?.directorToken)) return res.status(403).json({ error: 'forbidden' });
   try {
-    res.json(await artifacts.setExportRemoved({ kind: 't', code: t.code }, req.params.filename, req.body?.removed === true));
+    const out = await artifacts.setExportRemoved({ kind: 't', code: t.code }, req.params.filename, req.body?.removed === true);
+    buzzRank.reload(t.code);
+    res.json(out);
   } catch (e) {
     if (e.message === 'no_export') return res.status(404).json({ error: 'No such game.' });
     throw e;
@@ -1563,6 +1575,7 @@ app.post('/api/tournaments/:code/yf-import', ah(async (req, res) => {
     });
     if (step.action === 'update') updated++; else added++;
   }
+  buzzRank.reload(t.code);
   res.json({ updated, added, unchanged });
 }));
 
@@ -2547,6 +2560,7 @@ function syncRoomExportLive(room, args) {
   if (args.inProgress !== true) return syncRoomExport(room, args);
   if (Number(args.regulation) > 0) room.regulation = Number(args.regulation);
   store.noteLiveGame(room, { round: args.round, inProgress: true, currentQuestion: args.currentQuestion });
+  buzzRank.noteGame(room, args);   // now, so this ruling goes out with its rank
   const pending = liveExports.get(room.code);
   if (pending) { pending.args = args; return Promise.resolve(); }
   const entry = { room, args, timer: null };
@@ -2573,6 +2587,7 @@ async function syncRoomExport(room, { round, qbj, inProgress, currentQuestion, r
   }
   if (Number(regulation) > 0) room.regulation = Number(regulation);
   store.noteLiveGame(room, { round, inProgress, currentQuestion });
+  buzzRank.noteGame(room, { round, qbj, inProgress, currentQuestion });
   const saved = await artifacts.saveExport(store.bucketForRoom(room), {
     room: room.code, round, qbj, inProgress: inProgress === true,
     currentQuestion: Number(currentQuestion) || undefined,
@@ -2690,6 +2705,8 @@ app.get('/api/rooms/:code/shootout/export.zip', ah(async (req, res) => {
 
 // --- festivus: a day of shootout slots (see festivus.js) ---------------------
 
+store.setBuzzRankSource(buzzRank.ranksFor);
+buzzRank.setSender((code, ranks) => io.to(code).emit('buzz_ranks', ranks));
 store.setFestivusSource((room) => {
   const t = store.getTournament(room.tournamentCode);
   if (!festivus.on(t)) return null;
@@ -3864,6 +3881,7 @@ function saveCorrection(room, qbj, regulation) {
       await artifacts.saveExport({ kind: 't', code: c.tournament }, {
         room: c.room, round: c.round, qbj: { ...qbj, _correctedAt: Date.now() }, inProgress: false, regulation, at: Date.now()
       });
+      buzzRank.reload(c.tournament);
     } catch (e) { console.error('correction write-back failed:', e); }
   }, 1000));
 }

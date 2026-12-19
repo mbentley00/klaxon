@@ -203,8 +203,10 @@ socket.on('kicked', (info) => {
     $('#gate-msg').className = 'msg good';
     return;
   }
-  alert('The reader removed you from this room.');
-  location.href = '/';
+  alert('The moderator removed you from this room.');
+  // A tournament's player goes back to its list of rooms.
+  const t = state.snapshot?.tournamentCode || state.tournament?.code;
+  location.href = t ? `/tp/${t}?room=${code}` : '/';
 });
 
 function setConn(cls, text) {
@@ -997,9 +999,29 @@ function announceRuling(s) {
   showRuling(last.b, sheet, last.row.n);
 }
 
-// "6 words out of power", when the room shows it (a correct answer only).
-const missedText = (buzz) => (buzz.points > 0 && buzz.missed
-  ? `${buzz.missed.words} word${buzz.missed.words === 1 ? '' : 's'} out of ${buzz.missed.tier}` : '');
+// "6 words out of power", "3 words still in power", or both when there are
+// superpowers; when the room shows it (a correct answer only).
+const missedText = (buzz) => {
+  if (!(buzz.points > 0)) return '';
+  const words = (n) => `${n} word${n === 1 ? '' : 's'}`;
+  const { missed, left } = buzz;
+  return [missed && `${words(missed.words)} out of ${missed.tier}`,
+    left && (left.words ? `${words(left.words)} still in ${left.tier}` : `last word of ${left.tier}`)]
+    .filter(Boolean).join(', ').replace(/^l/, 'L');
+};
+
+// "Buzz rank: 2nd of 7 rooms", when the tournament shows it (see buzzRank.js).
+const nth = (n) => n + (n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th');
+const rankText = (buzz, n) => {
+  const r = buzz.points > 0 ? state.snapshot?.buzzRanks?.[n] : null;
+  return r ? `Buzz rank: ${r.tied ? 'tied for ' : ''}${nth(r.rank)} of ${r.of} room${r.of === 1 ? '' : 's'}` : '';
+};
+// Another room got through a tossup this one has played.
+socket.on('buzz_ranks', (ranks) => {
+  if (!state.snapshot) return;
+  state.snapshot.buzzRanks = ranks;
+  renderScoresheet(state.snapshot);
+});
 
 function showRuling(buzz, sheet, ruledQuestion) {
   const box = $('#ruling-toast');
@@ -1010,17 +1032,20 @@ function showRuling(buzz, sheet, ruledQuestion) {
   const who = mine ? 'You' : (buzz.player || sheet.teams?.[buzz.team]?.name || 'Someone');
   const points = buzz.points > 0 ? `+${buzz.points}` : buzz.points < 0 ? `−${Math.abs(buzz.points)}` : '';
   const missed = missedText(buzz);
+  // (The first room through a tossup is 1st of 1: nothing to announce yet.)
+  const rank = state.snapshot?.buzzRanks?.[ruledQuestion]?.of > 1 ? rankText(buzz, ruledQuestion) : '';
   const mark = el('span', { className: 'rt-mark' }, correct ? '✓' : '✗');
   mark.setAttribute('aria-hidden', 'true');
   const line = el('span', { className: 'rt-line' });
   line.append(mark, el('span', { className: 'rt-who' }, who), points ? el('span', { className: 'rt-points' }, points) : '');
   box.replaceChildren(
     line,
-    missed ? el('span', { className: 'rt-missed' }, missed) : ''
+    missed ? el('span', { className: 'rt-missed' }, missed) : '',
+    rank ? el('span', { className: 'rt-missed' }, rank) : ''
   );
-  box.setAttribute('aria-label', `${who} ${correct ? 'correct' : 'wrong'}${points ? ', ' + points : ''}${missed ? ', ' + missed : ''}`);
+  box.setAttribute('aria-label', `${who} ${correct ? 'correct' : 'wrong'}${points ? ', ' + points : ''}${missed ? ', ' + missed : ''}${rank ? ', ' + rank : ''}`);
   const tier = buzzTier(buzz.points, getValueOf(sheet));
-  box.className = `ruling-toast ${correct ? 'rt-correct' : 'rt-wrong'}${tier === 'power' || tier === 'superpower' ? ' rt-' + tier : ''}${missed ? ' rt-two' : ''}`;
+  box.className = `ruling-toast ${correct ? 'rt-correct' : 'rt-wrong'}${tier === 'power' || tier === 'superpower' ? ' rt-' + tier : ''}${missed || rank ? ' rt-two' : ''}`;
   // Restart the animation even when the same kind of ruling lands twice running.
   void box.offsetWidth;
   box.classList.add('rt-show');
@@ -1222,7 +1247,7 @@ function renderScoresheet(s) {
   );
   if (!wanted) { ssLastKey = ''; return; }   // collapsed: the table isn't drawn
   // State broadcasts arrive on every buzz; only redraw when the sheet changed.
-  const key = JSON.stringify([sheet.teams, sheet.rows, sheet.scores, sheet.current, sheet.total,
+  const key = JSON.stringify([sheet.teams, sheet.rows, sheet.scores, sheet.current, sheet.total, s.buzzRanks,
     [...protestOpen], [...protestNotes]]);
   if (key === ssLastKey) return;
   ssLastKey = key;
@@ -1281,6 +1306,8 @@ function renderScoresheet(s) {
         const item = el('div', { className: `ss-item ss-buzz ${kind}` }, `${z.player} (${team}) ${desc}`);
         const missed = missedText(z);
         if (missed) item.append(el('div', { className: 'ss-missed' }, missed));
+        const rank = rankText(z, n);
+        if (rank) item.append(el('div', { className: 'ss-missed ss-rank' }, rank));
         ev.append(item);
       }
       if (row.bonus) {
@@ -3023,6 +3050,7 @@ function renderMassingerLobby(s, lobby) {
   // pick/ban after it.
   const pickban = lobby.pickban !== false;
   $('#ms-title').textContent = pickban ? 'MASSINGER pick/ban' : 'Next game';
+  $('#ms-sound-btn').classList.toggle('hidden', !pickban);
   $('#ms-round').textContent = lobby.round ? `Round ${lobby.round}` : '';
   const status = $('#ms-status');
   status.className = 'ms-status soon';
@@ -3066,6 +3094,7 @@ function renderMassinger(s) {
   noteMassingerActions(m);
   view.classList.remove('hidden');
   $('#ms-title').textContent = 'MASSINGER pick/ban';
+  $('#ms-sound-btn').classList.remove('hidden');
   $('#ms-board-wrap').classList.remove('hidden');
   if (msShownStatus !== m.status) {
     // Watched live to the last pick: leave the board open a few seconds so

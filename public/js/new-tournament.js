@@ -97,6 +97,7 @@ const showMargin = () => {
   const powers = (scheme) => readScheme(scheme.value).correct.length > 1;
   $('#so-power-margin-row').classList.toggle('hidden', !powers($('#so-scheme')) && !$('#so-festivus').checked);
   $('#fmt-power-margin-row').classList.toggle('hidden', !powers($('#fmt-scheme')) || !$('#fmt-player-scoresheet').checked);
+  $('#fmt-buzz-rank-row').classList.toggle('hidden', !$('#fmt-player-scoresheet').checked);
 };
 for (const id of ['#so-scheme', '#fmt-scheme', '#fmt-player-scoresheet']) { $(id).addEventListener('change', showMargin); $(id).addEventListener('scheme', showMargin); }
 
@@ -285,6 +286,7 @@ async function startEditing() {
     $('#fmt-player-errata').checked = t.playerErrata === true;
     $('#fmt-player-notes').checked = t.playerNotes === true;
     $('#fmt-power-margin').checked = t.powerMargin === true;
+    $('#fmt-buzz-rank').checked = t.buzzRank === true;
     $('#fmt-gameday').checked = t.gameday === true;
     showMargin();
     $('#fmt-buzz-points').checked = t.buzzPoints === true;
@@ -404,6 +406,7 @@ function teamSettings() {
     playerErrata: $('#fmt-player-errata').checked,
     playerNotes: $('#fmt-player-notes').checked,
     powerMargin: $('#fmt-power-margin').checked,
+    buzzRank: $('#fmt-buzz-rank').checked,
     gameday: $('#fmt-gameday').checked
   };
 }

@@ -50,6 +50,30 @@ const ago = (ms) => {
   return `${Math.floor(mins / 60)} hr ago`;   // nothing older than a day is listed
 };
 
+// A tournament's rooms go under its name; the rest after them, under "Other
+// rooms" when there is a tournament to tell them apart from. Newest first: the
+// tournament most recently in, and its rooms the same. `rows` are in that order.
+function listByTournament(ul, rows) {
+  const groups = new Map();
+  for (const { room, link } of rows) {
+    const key = room.tournament?.code || '';
+    if (!groups.has(key)) groups.set(key, { t: room.tournament, links: [] });
+    groups.get(key).links.push(link);
+  }
+  const other = groups.get('');
+  groups.delete('');
+  const items = (links) => links.map((a) => el('li', {}, a));
+  const group = (name, links) => {
+    const inner = el('ul', { className: 'recent' });
+    inner.append(...items(links));
+    const li = el('li', { className: 'recent-group' });
+    li.append(el('h3', {}, name), inner);
+    return li;
+  };
+  ul.replaceChildren(...[...groups.values()].map((g) => group(g.t.name || `Tournament ${g.t.code}`, g.links)),
+    ...(other ? (groups.size ? [group('Other rooms', other.links)] : items(other.links)) : []));
+}
+
 async function showRecentRooms(skip = new Set()) {
   let recent = [];
   try { recent = JSON.parse(recall('recentRooms') || '[]'); } catch { return; }
@@ -64,7 +88,7 @@ async function showRecentRooms(skip = new Set()) {
   if (!live.length) return;                     // all of them are gone
   const byCode = new Map(live.map((r) => [r.code, r]));
   const ul = $('#recent-list');
-  ul.replaceChildren();
+  const rows = [];
   for (const { code: rc, at } of recent) {
     const room = byCode.get(rc);
     if (!room) continue;                        // expired since we were there
@@ -73,8 +97,9 @@ async function showRecentRooms(skip = new Set()) {
     link.append(el('span', { className: 'recent-name' }, room.name || ''));
     link.append(el('span', { className: 'recent-meta' },
       `${room.players} player${room.players === 1 ? '' : 's'} · ${ago(at)}`));
-    ul.append(el('li', {}, link));
+    rows.push({ room, link });
   }
+  listByTournament(ul, rows);
   if (ul.childElementCount) $('#recent-section').classList.remove('hidden');
 }
 // Rooms this browser created in the last day (create.js records them) that are
@@ -91,7 +116,7 @@ async function showCreatedRooms() {
   } catch { return []; }
   const byCode = new Map(live.map((r) => [r.code, r]));
   const ul = $('#created-list');
-  ul.replaceChildren();
+  const rows = [];
   for (const { code: rc, at } of made) {
     const room = byCode.get(rc);
     if (!room) continue;
@@ -100,8 +125,9 @@ async function showCreatedRooms() {
     link.append(el('span', { className: 'recent-name' }, room.name || ''));
     link.append(el('span', { className: 'recent-meta' },
       `${room.players} player${room.players === 1 ? '' : 's'} · created ${ago(at)}`));
-    ul.append(el('li', {}, link));
+    rows.push({ room, link });
   }
+  listByTournament(ul, rows);
   if (ul.childElementCount) $('#created-section').classList.remove('hidden');
   return [...byCode.keys()];
 }

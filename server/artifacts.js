@@ -852,8 +852,9 @@ export async function readAllExports(bucket, { includeRemoved = false } = {}) {
   const out = [];
   for (const e of c.entries.values()) {
     if (!e.qbj) continue;
-    if (!includeRemoved && isRemoved(c.removed, e.filename, e.qbj)) continue;
-    out.push({ filename: e.filename, savedAt: e.savedAt, qbj: e.qbj });
+    const removed = isRemoved(c.removed, e.filename, e.qbj);
+    if (removed && !includeRemoved) continue;
+    out.push({ filename: e.filename, savedAt: e.savedAt, qbj: e.qbj, removed });
   }
   return out.sort((a, b) => (a.filename < b.filename ? -1 : a.filename > b.filename ? 1 : 0));
 }
