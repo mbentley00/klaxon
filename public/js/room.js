@@ -881,7 +881,7 @@ socket.on('tournament_changed', ({ code: tcode } = {}) => {
 // The moderator called this player's buzz accidental: nothing counted, and
 // they can buzz again on this question.
 socket.on('accidental_buzz', () => {
-  $('#buzz-feedback').textContent = 'Accidental buzz: no penalty. You can buzz again.';
+  $('#buzz-feedback').textContent = 'Buzz cleared: no penalty. You can buzz again.';
 });
 socket.on('buzzer_reset', () => {
   $('#buzz-feedback').textContent = '';

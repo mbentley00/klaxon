@@ -264,8 +264,7 @@ function renderBuzz() {
     ...vals().map((v, i) => btn(v > 0 ? `+${v}` : String(v), String(i + 1), () => rule(v), v > 0 ? 'tiny primary' : 'tiny')),
     btn('Wrong, no penalty', 'W', () => rule(0), 'tiny ghost'),
     // A knocked key: out of the queue, nothing marked, and they can buzz again.
-    btn('Accidental', 'A', () => reader({ action: 'accidental_buzz', playerId: head.playerId }), 'tiny ghost'),
-    btn('Clear', 'Esc', () => reader({ action: 'reset_buzzer' }), 'tiny ghost'));
+    btn('Clear', 'Esc', () => reader({ action: 'accidental_buzz', playerId: head.playerId }), 'tiny ghost'));
 }
 
 // The moderator says how many questions the packet has.
@@ -295,8 +294,8 @@ document.addEventListener('keydown', (e) => {
   const i = Number(e.key);
   if (i >= 1 && i <= vals().length) { e.preventDefault(); rule(vals()[i - 1]); }
   else if (e.key === 'w' || e.key === 'W') { e.preventDefault(); rule(0); }
-  else if (e.key === 'a' || e.key === 'A') { e.preventDefault(); reader({ action: 'accidental_buzz', playerId: roomState.queue[0].playerId }); }
-  else if (e.key === 'Escape') { e.preventDefault(); reader({ action: 'reset_buzzer' }); }
+  // A still works: it was Accidental, which Clear now does.
+  else if (e.key === 'Escape' || e.key === 'a' || e.key === 'A') { e.preventDefault(); reader({ action: 'accidental_buzz', playerId: roomState.queue[0].playerId }); }
 });
 
 // --- drawing --------------------------------------------------------------------

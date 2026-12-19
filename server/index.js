@@ -4865,12 +4865,14 @@ io.on('connection', (socket) => {
         store.playerNoteFromGame(room, payload.qbj ?? null);
         // Who MODAQ has playing: the only buzzers that are on (see "seats").
         store.lineupFromGame(room, payload.qbj ?? null);
+        const questionWas = room.scoresheet?.current ?? null;
         store.setScoresheet(room, payload.qbj ?? null, payload.currentQuestion, payload.hasBonuses !== false,
           payload.protests, lists.categories, lists.answers, lists.questions,
           // Which of a shootout's packets this game is, so the score can be
           // filed under the right one when the room moves on (see
           // setShootoutCurrent). Absent in every other mode.
           typeof payload.packet === 'string' ? payload.packet : null);
+        if ((room.scoresheet?.current ?? null) !== questionWas) answers.questionChanged(room);
         store.addPowerMargins(room, payload.missedPowers);
         // A team's protest is filed once MODAQ's game has it (the moderator
         // saved MODAQ's protest dialog; see protests.fileFromModaq).

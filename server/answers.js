@@ -110,6 +110,22 @@ export function followQueue(room) {
   return true;
 }
 
+/**
+ * The reader went to another question. A wrong answer in a queue hands the
+ * buzzer on without ending the cycle, so when nobody was left in the queue the
+ * window stayed open: its answers sat under the next tossup, and the next buzz
+ * joined a window whose time was already up. With someone in the queue (a fast
+ * buzz on the new question can get here before the reader's page says it
+ * moved), only what people no longer in it had said goes.
+ */
+export function questionChanged(room) {
+  const a = state(room);
+  if (!a) return;
+  const queued = new Set((room.queue || []).map((q) => q.playerId));
+  if (!queued.size) room.answers = null;
+  else a.spoken = a.spoken.filter((s) => queued.has(s.playerId));
+}
+
 export function state(room) {
   const a = room.answers;
   return a && a.cycleNo === room.cycleNo ? a : null;

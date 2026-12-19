@@ -1875,7 +1875,7 @@ const nextLogId = () => Date.now().toString(36) + Math.random().toString(36).sli
 function restorableClear(room) {
   for (let i = (room.log?.length || 0) - 1; i >= 0; i--) {
     const e = room.log[i];
-    if (e.type !== 'reset_buzzer') continue;
+    if (e.type !== 'reset_buzzer' && e.type !== 'accidental') continue;
     if (e.restored || !e.droppedQueue?.length) return null;
     if ((room.scoresheet?.current ?? null) !== (e.question ?? null)) return null;
     return e;
@@ -1905,14 +1905,19 @@ export function restoreCleared(room, id, { by = null } = {}) {
   if (!room.settings.queueMode) room.phase = 'locked';
   if (room.lastBuzzAt == null) room.lastBuzzAt = Date.now();
 
+  // One buzz taken back (accidentalBuzz) didn't end the cycle; a clear did.
+  const cycleWas = e.type === 'accidental' ? e.cycleNo : e.cycleNo - 1;
   // Typed answers belong to the cycle the clear ended. If nobody has opened a
   // window since, the old one comes back with them — what they had typed, and
   // what was already said — rather than leaving them to start again.
-  if (room.answers?.cycleNo === e.cycleNo - 1) room.answers.cycleNo = room.cycleNo;
+  if (room.answers?.cycleNo === cycleWas) room.answers.cycleNo = room.cycleNo;
+  if (e.said?.length && answers.state(room)) {
+    room.answers.spoken = [...room.answers.spoken, ...e.said].sort((a, b) => a.at - b.at);
+  }
 
   const ids = new Set(back.map((q) => q.playerId));
   for (const b of room.buzzLog || []) {
-    if (b.cycleNo === e.cycleNo - 1 && ids.has(b.playerId)) delete b.accidental;
+    if (b.cycleNo === cycleWas && ids.has(b.playerId)) delete b.accidental;
   }
   e.restored = true;
   pushLog(room, { type: 'restore_buzzes', by, restored: back.map((q) => q.name), clearId: e.id });
@@ -2105,7 +2110,7 @@ export function markAccidentalBuzz(room, judged) {
 }
 
 /**
- * The moderator calls one buzz accidental: a knocked key, a misclick. It comes
+ * The moderator clears one buzz without scoring it: a knocked key, a misclick. It comes
  * out of the queue with nothing charged — no neg (it never reaches the game),
  * no withdrawal used up — and the player can buzz again on the same question.
  * Marked on the buzz log, like a bare clear, so it isn't counted as a buzz
@@ -2123,7 +2128,15 @@ export function accidentalBuzz(room, playerId = null, { by = null } = {}) {
   room.queue = room.queue.filter((q) => q.playerId !== id);
   if (!room.queue.length) room.lastBuzzAt = null;
   if (!room.settings.queueMode) room.phase = room.queue.length ? 'locked' : 'open';
-  pushLog(room, { type: 'accidental', playerId: id, name: entry.name, by });
+  // What they had answered goes with the buzz, off the moderator's screen.
+  const window = answers.state(room);
+  const said = window ? window.spoken.filter((s) => s.playerId === id) : [];
+  if (said.length) window.spoken = window.spoken.filter((s) => s.playerId !== id);
+  // Kept like a clear, so it can be undone the same way (see restoreCleared).
+  pushLog(room, {
+    type: 'accidental', id: nextLogId(), cycleNo: room.cycleNo, playerId: id, name: entry.name, by,
+    droppedQueue: [{ ...entry }], said, question: room.scoresheet?.current ?? null
+  });
   persistRooms(room);
   return { ok: true, playerId: id, name: entry.name };
 }
@@ -2868,6 +2881,8 @@ function logLine(e, room) {
       const lost = dropped.length ? `, dropped ${dropped.join(', ')}` : ', nobody on it';
       return ['CLEAR', `${who} ${what}${lost}`];
     }
+    case 'accidental':
+      return ['CLEAR', `${who} CLEARED ${e.name || e.playerId} without scoring (accidental buzz)`];
     case 'restore_buzzes':
       return ['UNDO', `${who} undid the clear (${(e.restored || []).join(', ')} back in)`];
     case 'next_buzz':
@@ -3039,6 +3054,15 @@ export function recentActivity(room, limit = RECENT_LIMIT) {
         });
         break;
       }
+      // One buzz, the rest of the queue left as it was.
+      case 'accidental':
+        items.push({
+          at: e.at, kind: 'clear-accidental', question: e.question ?? null,
+          text: `${who} cleared ${e.name || e.playerId} without scoring`,
+          note: e.restored ? 'undone' : null,
+          undoId: undo && undo === e ? e.id : null
+        });
+        break;
       case 'restore_buzzes':
         items.push({ at: e.at, kind: 'restore', text: `${who} undid the clear (${names(e.restored)} back in)` });
         break;
