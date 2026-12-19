@@ -2950,6 +2950,17 @@ app.put('/api/rooms/:code/errata', ah(async (req, res) => {
 
 const REPORT_PAGES = new Set(PAGES.map((p) => p.key));
 
+// The report pages are built from names people typed, on the same origin that
+// keeps everyone's sign-in in localStorage. They have no scripts of their own,
+// so the browser is told to run none, whatever slips past the escaping. And no
+// referrer: the buzzpoints page's address carries the director's token.
+function sendReport(res, html) {
+  res.setHeader('Content-Security-Policy',
+    "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'");
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.type('html').send(html);
+}
+
 // Stats are computed at most once per STATS_TTL_MS per tournament, and again
 // at once when a game is saved: the pages refresh themselves every 20-60 s in
 // every tab that has one open, and a projected standings at a big event is
@@ -3077,7 +3088,7 @@ app.get('/t/:code/stats/:page', ah(async (req, res) => {
   if (!REPORT_PAGES.has(page)) return res.status(404).send('Unknown report page.');
   const data = await statsFor(req.params.code);
   if (!data) return res.status(404).send('Tournament not found.');
-  res.type('html').send(servedReport(req.params.code, page, data, String(req.query.view || '')));
+  sendReport(res, servedReport(req.params.code, page, data, String(req.query.view || '')));
 }));
 
 // --- Buzzpoints (director-only: answer lines are in it) ---------------------
@@ -3102,7 +3113,7 @@ async function serveBuzzpoints(res, code, kind, csvHref) {
     res.setHeader('Content-Disposition', `attachment; filename="${base}_buzzpoints.csv"`);
     return res.type('text/csv').send(renderBuzzpointsCsv(r.data));
   }
-  res.type('html').send(renderBuzzpointsHtml(r.t.name || r.t.code, r.data, csvHref));
+  sendReport(res, renderBuzzpointsHtml(r.t.name || r.t.code, r.data, csvHref));
 }
 
 app.get('/t/:code/buzzpoints', ah(async (req, res) => {
@@ -3241,7 +3252,7 @@ app.get('/s/:token/:page', ah(async (req, res) => {
   if (!REPORT_PAGES.has(page)) return res.status(404).send('Unknown report page.');
   const data = await statsFor(hit.t.code);
   if (!data) return res.status(404).send(SHARE_GONE);
-  res.type('html').send(servedReport(hit.t.code, page, data, String(req.query.view || '')));
+  sendReport(res, servedReport(hit.t.code, page, data, String(req.query.view || '')));
 }));
 
 // Download the whole report as a YellowFruit-style set of HTML files, zipped.
@@ -3463,6 +3474,13 @@ const io = new Server(httpServer, {
 // client cannot claim a physically impossible early press).
 // ---------------------------------------------------------------------------
 const sock = new Map(); // socket.id -> { roomCode, playerId, minRtt }
+
+// The public member id for the secret a browser joins with (see 'join'). Same
+// browser, same id, in every room. Without a usable secret: undefined, and
+// joinRoom mints a one-off id.
+const memberIdFor = (secret) => (typeof secret === 'string' && secret
+  ? createHash('sha256').update(`klaxon-member:${secret}`).digest('base64url').slice(0, 24)
+  : undefined);
 
 // Whether a tournament room admits only its roster's players. Only when there
 // is a roster to pick from: a tournament that never entered one has nobody to
@@ -4023,10 +4041,29 @@ function isStaff(socket, room) {
 io.on('connection', (socket) => {
   sock.set(socket.id, { minRtt: 120 }); // optimistic default until measured
 
+  // Every handler is registered through this. What a client sends is never
+  // trusted to be the right shape: `ack` is a function or undefined (a client
+  // can put anything in that place, and calling a 1 threw), and a handler that
+  // throws, now or after an await, costs that one message. socket.io catches
+  // neither, so either one used to end the process and every game on it.
+  const on = (event, handler) => socket.on(event, (...args) => {
+    const last = args[args.length - 1];
+    const ack = typeof last === 'function' ? last : undefined;
+    const payload = typeof args[0] === 'function' ? undefined : args[0];
+    const failed = (e) => {
+      console.error(`socket ${event} failed:`, e);
+      ack?.({ error: 'server_error' });
+    };
+    try {
+      const r = handler(payload, ack);
+      if (typeof r?.catch === 'function') r.catch(failed);
+    } catch (e) { failed(e); }
+  });
+
   // --- clock sync (client-initiated, NTP-like) ---------------------------
   // Client sends t0; we reply with our serverTime. Client does the math over
   // several samples and keeps the lowest-RTT estimate.
-  socket.on('clock_sync', (_payload, ack) => {
+  on('clock_sync', (_payload, ack) => {
     if (typeof ack === 'function') ack({ serverTime: Date.now() });
   });
 
@@ -4051,9 +4088,13 @@ io.on('connection', (socket) => {
   const rttTimer = setInterval(probeRtt, 15000);
 
   // --- join --------------------------------------------------------------
-  socket.on('join', async (payload, ack) => {
-    const room = store.getRoom(payload?.roomCode);
+  on('join', async (sent, ack) => {
+    const room = store.getRoom(sent?.roomCode);
     if (!room) return ack?.({ error: 'no_room' });
+    // The `playerId` a browser sends is its secret: it proves who it is on a
+    // reconnect. The id the room knows it by (and broadcasts) is derived from
+    // it, so seeing someone's id in the room doesn't let you join as them.
+    const payload = { ...sent, playerId: memberIdFor(sent.playerId) };
 
     // The presented credential determines the ACTUAL authority, not the
     // requested role — so a co-reader link can never grant full-reader powers,
@@ -4326,8 +4367,10 @@ io.on('connection', (socket) => {
       staffDenied,
       denyReason,
       modaqState: staffRole ? (sharedGame ? { seq: sharedGame.seq, round: sharedGame.round, hasGame: !!sharedGame.json } : null) : undefined,
-      // Only a full reader is trusted to mint co-reader invite links.
-      coReaderToken: staffRole === 'reader' ? room.coReaderToken : undefined,
+      // Only a full reader is trusted to mint co-reader invite links. Never a
+      // reader assigned to some rounds: the token opens every round, and
+      // outlives the director taking their access away.
+      coReaderToken: staffRole === 'reader' && staffRounds === ALL_ROUNDS ? room.coReaderToken : undefined,
       state: store.publicState(room),
       serverTime: Date.now()
     });
@@ -4344,7 +4387,7 @@ io.on('connection', (socket) => {
   });
 
   // --- buzz (the latency-fair core) -------------------------------------
-  socket.on('buzz', (payload) => {
+  on('buzz', (payload) => {
     const ctx = sock.get(socket.id);
     const room = ctx && store.getRoom(ctx.roomCode);
     if (!room || !ctx.playerId) return;
@@ -4461,7 +4504,7 @@ io.on('connection', (socket) => {
   });
 
   // --- staff controls (reader + co-reader, gated on a secret token) -----
-  socket.on('reader_action', async (payload, ack) => {
+  on('reader_action', async (payload, ack) => {
     const ctx = sock.get(socket.id);
     const room = ctx && store.getRoom(ctx.roomCode);
     if (!room) return ack?.({ error: 'no_room' });
@@ -5054,7 +5097,7 @@ io.on('connection', (socket) => {
   // Players protect/ban for themselves. Authority is checked server-side: only
   // a player whose team is the one on the clock can move the board, so a
   // hand-rolled client can't pick for the opponent or out of turn.
-  socket.on('massinger_pick', (payload, ack) => {
+  on('massinger_pick', (payload, ack) => {
     const ctx = sock.get(socket.id);
     const room = ctx && store.getRoom(ctx.roomCode);
     if (!room || !ctx.playerId) return ack?.({ error: 'no_room' });
@@ -5077,7 +5120,7 @@ io.on('connection', (socket) => {
   // A player pings the moderator when their buzz has gone unjudged. The server
   // re-checks every gate (room option, 10s since the buzz, per-player cooldown)
   // so a hand-rolled client can't bypass the client-side ones.
-  socket.on('stuck_alert', (_payload, ack) => {
+  on('stuck_alert', (_payload, ack) => {
     const ctx = sock.get(socket.id);
     const room = ctx && store.getRoom(ctx.roomCode);
     if (!room || !ctx.playerId) return ack?.({ error: 'no_room' });
@@ -5095,7 +5138,7 @@ io.on('connection', (socket) => {
   // --- protests (see protests.js for the ACF rules this follows) --------
   // A team says it wants to protest (H.2). Deliberately one press: the rules
   // have a player say the word at a pause, not stop the match to argue.
-  socket.on('protest_lodge', (payload, ack) => {
+  on('protest_lodge', (payload, ack) => {
     const ctx = sock.get(socket.id);
     const room = ctx && store.getRoom(ctx.roomCode);
     if (!room || !ctx.playerId) return ack?.({ error: 'no_room' });
@@ -5107,7 +5150,7 @@ io.on('connection', (socket) => {
   // --- team phones (see gameday.js) --------------------------------------
   // A phone on the table for one team. Not a member of any room: it holds the
   // team, and is sent that team's match as it is played.
-  socket.on('table_join', async (payload, ack) => {
+  on('table_join', async (payload, ack) => {
     if (typeof ack !== 'function') return;
     const t = store.getTournament(payload?.tournament);
     if (!t || !t.playerKey || String(payload?.key || '') !== t.playerKey) return ack({ error: 'bad_key' });
@@ -5134,7 +5177,7 @@ io.on('connection', (socket) => {
     socket.join(`gameday:${t.code}`);
     ack({ ok: true, team, name: t.name, match });
   });
-  socket.on('table_leave', (_payload, ack) => {
+  on('table_leave', (_payload, ack) => {
     const table = sock.get(socket.id)?.table;
     const t = table && store.getTournament(table.code);
     if (t) {
@@ -5155,7 +5198,7 @@ io.on('connection', (socket) => {
     if (!actor) { ack({ error: 'no_match' }); return null; }
     return { team: table.team, room, actor };
   };
-  socket.on('table_here', async (payload, ack) => {
+  on('table_here', async (payload, ack) => {
     if (typeof ack !== 'function') return;
     const table = sock.get(socket.id)?.table;
     const t = table && store.getTournament(table.code);
@@ -5167,12 +5210,12 @@ io.on('connection', (socket) => {
     for (const rc of gameday.setHere(t, table.team, row, isHere)) { const r = store.getRoom(rc); if (r) emitState(r); }
     ack({ ok: true });
   });
-  socket.on('table_protest', (payload, ack) => {
+  on('table_protest', (payload, ack) => {
     if (typeof ack !== 'function') return;
     const at = atTable(ack);
     if (at) ack(lodgeProtest(at.room, at.actor, payload, at.room.scoresheet.teams.map((x) => x.name)));
   });
-  socket.on('table_withdraw', (payload, ack) => {
+  on('table_withdraw', (payload, ack) => {
     if (typeof ack !== 'function') return;
     const at = atTable(ack); if (!at) return;
     const res = gameday.withdrawProtest(at.room, at.team, payload?.id);
@@ -5180,7 +5223,7 @@ io.on('connection', (socket) => {
     emitState(at.room);
     ack({ ok: true });
   });
-  socket.on('table_statement', (payload, ack) => {
+  on('table_statement', (payload, ack) => {
     if (typeof ack !== 'function') return;
     const at = atTable(ack);
     if (at) ack(saveStatement(at.room, at.actor, payload));
@@ -5222,7 +5265,7 @@ io.on('connection', (socket) => {
 
   // A player's reasoning. Which way it argues is settled by who they are
   // (protests.sideFor) — they are only ever asked for the argument.
-  socket.on('protest_statement', (payload, ack) => {
+  on('protest_statement', (payload, ack) => {
     const ctx = sock.get(socket.id);
     const room = ctx && store.getRoom(ctx.roomCode);
     if (!room || !ctx.playerId) return ack?.({ error: 'no_room' });
@@ -5247,7 +5290,7 @@ io.on('connection', (socket) => {
   // once when they stop; the room is told WHO, and the pages work out the
   // wording. Deliberately thin: no text ever leaves the box this way, nothing
   // is stored, and a client that goes quiet simply times out of the list.
-  socket.on('chat_typing', (payload) => {
+  on('chat_typing', (payload) => {
     const ctx = sock.get(socket.id);
     const room = ctx && store.getRoom(ctx.roomCode);
     if (!room || !ctx.playerId || !store.chatOn(room)) return;
@@ -5259,7 +5302,7 @@ io.on('connection', (socket) => {
     socket.to(room.code).emit('chat_typing', { playerId: ctx.playerId, name, typing });
   });
 
-  socket.on('chat_say', (payload, ack) => {
+  on('chat_say', (payload, ack) => {
     const ctx = sock.get(socket.id);
     const room = ctx && store.getRoom(ctx.roomCode);
     if (!room || !ctx.playerId) return ack?.({ error: 'no_room' });
@@ -5291,7 +5334,7 @@ io.on('connection', (socket) => {
   // come off the room's list at once, so from the next question MODAQ stops
   // counting them as hearing tossups; their score stays where it is. Coming
   // back is simply joining again.
-  socket.on('leave_game', (_payload, ack) => {
+  on('leave_game', (_payload, ack) => {
     const ctx = sock.get(socket.id);
     const room = ctx && store.getRoom(ctx.roomCode);
     if (!room || !ctx.playerId) return ack?.({ error: 'no_room' });
@@ -5321,7 +5364,7 @@ io.on('connection', (socket) => {
   });
 
   // A player moves to another team from their own page (see store.setOwnTeam).
-  socket.on('set_my_team', (payload, ack) => {
+  on('set_my_team', (payload, ack) => {
     const ctx = sock.get(socket.id);
     const room = ctx && store.getRoom(ctx.roomCode);
     if (!room || !ctx.playerId) return ack?.({ error: 'no_room' });
@@ -5334,7 +5377,7 @@ io.on('connection', (socket) => {
   // --- players' errata (a tournament option, see store.playerErrataOn) ----
   // A player sends what they flagged in a round, written up: kept with the
   // tournament, under their name. Sending again replaces what they sent.
-  socket.on('player_errata', async (payload, ack) => {
+  on('player_errata', async (payload, ack) => {
     const ctx = sock.get(socket.id);
     const room = ctx && store.getRoom(ctx.roomCode);
     if (!room || !ctx.playerId) return ack?.({ error: 'no_room' });
@@ -5357,7 +5400,7 @@ io.on('connection', (socket) => {
   });
   // The answer line for the question they're writing up, once the room has
   // finished it (see store.errataAnswer). Null until then.
-  socket.on('errata_answer', (payload, ack) => {
+  on('errata_answer', (payload, ack) => {
     const ctx = sock.get(socket.id);
     const room = ctx && store.getRoom(ctx.roomCode);
     if (!room || !ctx.playerId || !store.playerErrataOn(room)) return ack?.({ answer: null });
@@ -5369,7 +5412,7 @@ io.on('connection', (socket) => {
   // What one player thought of one question. Only for a cycle the room has
   // finished — the same gate that releases the answer line — so this can't be
   // used to fish for an answer to a question still in play.
-  socket.on('playtest_feedback', (payload, ack) => {
+  on('playtest_feedback', (payload, ack) => {
     const ctx = sock.get(socket.id);
     const room = ctx && store.getRoom(ctx.roomCode);
     if (!room || !ctx.playerId) return ack?.({ error: 'no_room' });
@@ -5399,7 +5442,7 @@ io.on('connection', (socket) => {
   // only accepts text that still starts with what was already there — the
   // append-only tail. Checked here, not in the browser, because a page that
   // lies about its own input box must not be able to walk an answer back.
-  socket.on('answer_type', (payload, ack) => {
+  on('answer_type', (payload, ack) => {
     const ctx = sock.get(socket.id);
     const room = ctx && store.getRoom(ctx.roomCode);
     if (!room || !ctx.playerId) return ack?.({ error: 'no_room' });
@@ -5433,7 +5476,7 @@ io.on('connection', (socket) => {
   // The player with the floor says their answer out loud (or the moderator
   // records what they said). It goes on the record so a later withdrawal can
   // be judged against what the room has already heard.
-  socket.on('answer_spoken', (payload, ack) => {
+  on('answer_spoken', (payload, ack) => {
     const ctx = sock.get(socket.id);
     const room = ctx && store.getRoom(ctx.roomCode);
     if (!room) return ack?.({ error: 'no_room' });
@@ -5452,7 +5495,7 @@ io.on('connection', (socket) => {
   });
 
   // --- player withdraw (queue mode, only if the room allows it) ----------
-  socket.on('withdraw', (_payload, ack) => {
+  on('withdraw', (_payload, ack) => {
     const ctx = sock.get(socket.id);
     const room = ctx && store.getRoom(ctx.roomCode);
     if (!room || !ctx.playerId) return ack?.({ error: 'no_room' });
@@ -5480,7 +5523,7 @@ io.on('connection', (socket) => {
     });
   });
 
-  socket.on('disconnect', () => {
+  on('disconnect', () => {
     clearInterval(rttTimer);
     const ctx = sock.get(socket.id);
     if (ctx?.roomCode) {
@@ -5658,7 +5701,8 @@ const watchdog = (emailEnabled() || process.env.KLAXON_WATCHDOG === '1')
   ? startWatchdog({
     io, dataDir: artifacts.DATA_DIR, to: process.env.KLAXON_ALERT_EMAIL || FEEDBACK_TO,
     send: (msg) => (emailEnabled() ? sendEmail(msg) : Promise.resolve(console.warn('[watchdog] (no email configured)', msg.subject))),
-    describe: () => store.activity()
+    describe: () => store.activity(),
+    save: () => saveEverything()
   })
   : null;
 
@@ -5684,6 +5728,15 @@ startBackups({
 // few seconds later. Room records are written on a short delay to keep scoring
 // off the disk, so save them now and wait for every record write in flight;
 // leaving at once would drop the last moments of every room and tournament.
+async function saveEverything() {
+  // Room records first (what a restart needs most), alongside the writes
+  // held back to spare the CPU: live stats files, shared games, the game
+  // archive. Those can mark rooms changed, so the records go once more.
+  store.persistNow();
+  await Promise.allSettled([flushLiveExports(), flushModaqStates(), flushArchives(), artifacts.flushRecordWrites()]);
+  store.persistNow();
+  await artifacts.flushRecordWrites();
+}
 let shuttingDown = false;
 async function shutdown(sig) {
   if (shuttingDown) return;
@@ -5692,13 +5745,7 @@ async function shutdown(sig) {
   const leave = () => { watchdog?.cleanExit(); process.exit(0); };
   setTimeout(leave, 3500).unref();   // Fly's kill_timeout is 5 s: never be the reason it waits
   try {
-    // Room records first (what a restart needs most), alongside the writes
-    // held back to spare the CPU: live stats files, shared games, the game
-    // archive. Those can mark rooms changed, so the records go once more.
-    store.persistNow();
-    await Promise.allSettled([flushLiveExports(), flushModaqStates(), flushArchives(), artifacts.flushRecordWrites()]);
-    store.persistNow();
-    await artifacts.flushRecordWrites();
+    await saveEverything();
   } catch (e) {
     console.error('saving on shutdown failed:', e);
   }

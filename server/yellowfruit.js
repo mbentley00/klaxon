@@ -106,7 +106,7 @@ width: 80%;
 }
 </style>`;
 
-const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const anchor = (s) => String(s ?? '').replace(/[^A-Za-z0-9]/g, '');
 const teamAnchor = (team) => anchor(team);
 const playerAnchor = (team, name) => `${anchor(team)}-${anchor(name)}`;
@@ -117,10 +117,11 @@ const f2 = (v) => (Number.isFinite(v) ? v.toFixed(2) : '0.00');
 const f3 = (v) => (Number.isFinite(v) ? v.toFixed(3) : '0.000');
 const pct = (v) => `${Math.round((Number.isFinite(v) ? v : 0) * 100)}%`;
 
+// `label` is plain text (a team's name, in a box score): escaped here.
 const th = (label, { align, width, abbr } = {}) => {
   const a = align ? ' align="right"' : '';
   const w = width ? ` width="${width}"` : '';
-  const inner = abbr ? `<abbr title="${esc(abbr)}">\n${label}\n</abbr>` : label;
+  const inner = abbr ? `<abbr title="${esc(abbr)}">\n${esc(label)}\n</abbr>` : esc(label);
   return `<td${a}${w}><b>\n${inner}\n</b></td>`;
 };
 const td = (content, { align, width } = {}) => {

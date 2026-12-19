@@ -23,6 +23,7 @@ import path from 'node:path';
 // up in the browser produce identical files. It lives under public/ because the
 // browser has to be able to fetch it; nothing in it is browser-specific.
 import { splitIntoTiebreakers } from '../public/js/packet-split.js';
+import { phaseColor } from './stats.js';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -922,7 +923,7 @@ export async function saveStructure(bucket, structure) {
   const phases = (Array.isArray(structure?.phases) ? structure.phases : []).map((p) => ({
     name: String(p?.name ?? '').slice(0, 60),
     rounds: Array.isArray(p?.rounds) ? p.rounds.map(String) : [],
-    color: typeof p?.color === 'string' ? p.color : undefined,
+    color: phaseColor(p?.color),
   })).filter((p) => p.name);
   const divisions = (Array.isArray(structure?.divisions) ? structure.divisions : []).map((d) => ({
     phase: String(d?.phase ?? ''),

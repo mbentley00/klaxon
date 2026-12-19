@@ -24,7 +24,7 @@ const STALL_WINDOWS = 2;          // ...and this many of the last 4 is worth an 
 const EMAIL_GAP_MS = 60 * 60_000; // at most one stall email an hour
 
 const fmtMB = (b) => `${Math.round(b / 1e6)} MB`;
-const esc = (s) => String(s ?? '').replace(/[<>&]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c]));
+const esc = (s) => String(s ?? '').replace(/[<>&"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c]));
 
 // How the host is treating this machine's CPU. A Fly machine is a Firecracker
 // VM, not a container: there is no cgroup cpu.stat to read, and the host
@@ -65,7 +65,7 @@ const DRAIN_WINDOWS = 20;             // warn when the last 10 minutes averaged 
 const DRAIN_EMAIL_GAP_MS = 6 * 3600_000; // ...at most every 6 hours
 const STEAL_THROTTLED = 0.2;          // a window this much stolen is the host throttling us
 
-export function startWatchdog({ io, dataDir, send, to, describe = () => ({}), windowMs = WINDOW_MS, readStat = readProcStat }) {
+export function startWatchdog({ io, dataDir, send, to, describe = () => ({}), save = null, windowMs = WINDOW_MS, readStat = readProcStat }) {
   const marker = path.join(dataDir, 'watchdog-running.json');
   const crashNote = path.join(dataDir, 'watchdog-crash.json');
   const startedAt = Date.now();
@@ -188,10 +188,17 @@ export function startWatchdog({ io, dataDir, send, to, describe = () => ({}), wi
       }));
     } catch { /* the volume may be the problem */ }
   };
+  let crashing = false;
   process.on('uncaughtException', (err) => {
     console.error('uncaughtException', err);
+    if (crashing) return;
+    crashing = true;
     writeCrash('uncaughtException', err);
-    process.exit(1);
+    // Save what's waiting to be written, as a clean shutdown would, but never
+    // hang around for it.
+    const leave = () => process.exit(1);
+    setTimeout(leave, 2500);
+    Promise.resolve().then(() => save?.()).catch((e) => console.error('saving on crash failed:', e)).then(leave);
   });
   process.on('unhandledRejection', (err) => {
     // Logged and kept: one stray promise shouldn't take every room down.

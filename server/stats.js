@@ -17,6 +17,9 @@
 
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 
+// A phase color goes into the reports' style attributes: #rrggbb or nothing.
+export const phaseColor = (c) => (typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c) ? c : undefined);
+
 // Auto-assigned phase colors (matches YellowFruit's stage tinting).
 const PHASE_COLORS = ['#03a9f4', '#4caf50', '#ff9800', '#9c27b0', '#f44336', '#795548'];
 
@@ -198,7 +201,7 @@ function buildPhaseList(structure, allRounds) {
   const assigned = new Set();
   configured.forEach((p, i) => {
     const roundSet = resolvePhaseRounds(p.rounds || [], allRounds);
-    phases.push({ name: p.name || `Phase ${i + 1}`, color: p.color || PHASE_COLORS[i % PHASE_COLORS.length], roundSet });
+    phases.push({ name: p.name || `Phase ${i + 1}`, color: phaseColor(p.color) || PHASE_COLORS[i % PHASE_COLORS.length], roundSet });
     for (const r of roundSet) assigned.add(r);
   });
   const leftover = [...allRounds].filter((r) => !assigned.has(r));

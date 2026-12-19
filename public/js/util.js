@@ -1,20 +1,23 @@
 // Small shared helpers. No framework, no build step => fewer things to break.
 
-// A stable per-browser identity so reconnects restore who you are.
+// A stable per-browser identity so reconnects restore who you are. It is a
+// secret: whoever has it is this player. Only the server sees it, when joining;
+// the id everyone in the room sees is made from it there (resp.playerId).
+// (The old bz_playerId / bz_staffPlayerId were shown to the room, so they are
+// not used any more.)
 function storedId(key) {
   let id = localStorage.getItem(key);
   if (!id) {
-    id = (crypto.randomUUID && crypto.randomUUID()) ||
-      Date.now() + '-' + Math.random().toString(36).slice(2);
+    id = [...crypto.getRandomValues(new Uint8Array(24))].map((b) => b.toString(16).padStart(2, '0')).join('');
     localStorage.setItem(key, id);
   }
   return id;
 }
-export const playerId = () => storedId('bz_playerId');
+export const playerId = () => storedId('bz_playerSecret');
 // Staff pages (the moderator, room options, the reader view) join under their
 // own id, so a moderator tab never takes over the same browser's player in
 // that room. The MODAQ moderator page reads the same key (klaxonClient.ts).
-export const staffPlayerId = () => storedId('bz_staffPlayerId');
+export const staffPlayerId = () => storedId('bz_staffPlayerSecret');
 
 export const remember = (k, v) => localStorage.setItem('bz_' + k, v);
 export const recall = (k) => localStorage.getItem('bz_' + k);

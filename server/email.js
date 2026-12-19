@@ -82,7 +82,7 @@ export async function sendEmail({ to, subject, html, text, replyTo, attachments 
   }
 }
 
-const esc = (s) => String(s ?? '').replace(/[<>&]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c]));
+const esc = (s) => String(s ?? '').replace(/[<>&"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c]));
 
 // The message is user-written: escaped, with newlines preserved by the style
 // rather than by markup.
