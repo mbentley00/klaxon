@@ -37,10 +37,40 @@ function foldAnswerCounts(answerCounts, into) {
   return { points, positives };
 }
 
+// Points on the board beyond tossups and a team's own bonuses: the other
+// team's bonus parts, and (YellowFruit files) lightning rounds.
+const extraPoints = (mt) => num(mt?.bonus_bounceback_points) + num(mt?.lightning_points);
+
+// Tossups each team got that came with no bonus: in overtime, where formats
+// play tossups only. Team name -> count. A bonus that was played in overtime
+// counts as heard.
+function gotWithoutBonus(qbj) {
+  const out = new Map();
+  const questions = Array.isArray(qbj.match_questions) ? qbj.match_questions : [];
+  if (questions.length) {
+    const read = num(qbj.tossups_read), ot = num(qbj.overtime_tossups_read);
+    const regulation = ot > 0 && read > ot ? read - ot : num(qbj._regulationTossupCount) || Infinity;
+    questions.forEach((q, i) => {
+      if (i < regulation || q?.bonus?.parts?.length || q?.replacement_bonus?.parts?.length) return;
+      const got = (Array.isArray(q?.buzzes) ? q.buzzes : []).find((b) => num(b?.result?.value) > 0);
+      const team = got?.team?.name;
+      if (team) out.set(team, (out.get(team) || 0) + 1);
+    });
+    return out;
+  }
+  // No questions (a YellowFruit import): what the file says of its overtime.
+  for (const mt of qbj.match_teams || []) {
+    const inOvertime = foldAnswerCounts(mt?.YfData?.overTimeBuzzes, new Map()).positives;
+    const n = Math.max(inOvertime, num(mt?.correct_tossups_without_bonuses));
+    if (n) out.set(mt?.team?.name || '?', n);
+  }
+  return out;
+}
+
 // Points a director's upheld protest rulings add to (or subtract from) a
 // team's total in this match. Player-level stats stay as read — like a real
 // TD's protest correction, only the game score moves.
-function rulingAdjustment(qbj, teamName) {
+export function rulingAdjustment(qbj, teamName) {
   const rulings = qbj?._protestRulings;
   if (!rulings || typeof rulings !== 'object') return 0;
   let sum = 0;
@@ -59,7 +89,7 @@ const blankTeam = (name) => ({
   ac: new Map(), gameLog: [],
 });
 const blankPlayer = (name, team) => ({ name, team, gp: 0, tuh: 0, points: 0, ac: new Map(), gameLog: [] });
-const playerKey = (team, name) => `${team} ${name}`;
+const playerKey = (team, name) => `${team}\0${name}`;
 
 // Core aggregation over a list of matches. Returns Maps/arrays; callers convert.
 function aggregate(matches) {
@@ -89,6 +119,7 @@ function aggregate(matches) {
     const live = qbj._inProgress === true;
     const tuh = num(qbj.tossups_read) || (Array.isArray(qbj.match_questions) ? qbj.match_questions.length : 0);
 
+    const noBonus = gotWithoutBonus(qbj);
     const perTeam = qbj.match_teams.map((mt) => {
       const teamName = mt?.team?.name || '?';
       const teamAc = new Map();
@@ -105,8 +136,10 @@ function aggregate(matches) {
         playerRows.push({ name: pName, tuh: pTuh, ac: pAc, points: folded.points });
       }
       const bonusPoints = num(mt?.bonus_points);
-      const total = tossupPoints + bonusPoints + rulingAdjustment(qbj, teamName);
-      return { teamName, teamAc, tossupPoints, positives, bonusPoints, total, playerRows };
+      const adjustment = rulingAdjustment(qbj, teamName), extra = extraPoints(mt);
+      const total = tossupPoints + bonusPoints + extra + adjustment;
+      return { teamName, teamAc, tossupPoints, bonusPoints, total, playerRows, adjustment,
+        bounceback: num(mt?.bonus_bounceback_points), bonusesHeard: Math.max(0, positives - (noBonus.get(teamName) || 0)) };
     });
 
     let winnerIndex = -1;
@@ -120,7 +153,7 @@ function aggregate(matches) {
       const team = getTeam(pt.teamName);
       team.games += 1; team.tuh += tuh;
       team.tossupPoints += pt.tossupPoints; team.totalPoints += pt.total;
-      team.bonusPoints += pt.bonusPoints; team.bonusesHeard += pt.positives;
+      team.bonusPoints += pt.bonusPoints; team.bonusesHeard += pt.bonusesHeard;
       for (const [v, c] of pt.teamAc) { team.ac.set(v, (team.ac.get(v) || 0) + c); answerValues.add(v); }
       const opp = perTeam.length === 2 ? perTeam[1 - i] : undefined;
       let result = '';
@@ -129,7 +162,7 @@ function aggregate(matches) {
         else if (winnerIndex === i) { team.wins += 1; result = 'W'; }
         else { team.losses += 1; result = 'L'; }
       }
-      team.gameLog.push({ round, gameIndex, opponent: opp?.teamName || 'Bye', result, live, points: pt.total, oppPoints: opp?.total ?? 0, tuh, ac: pt.teamAc, bonusPoints: pt.bonusPoints, bonusesHeard: pt.positives });
+      team.gameLog.push({ round, gameIndex, opponent: opp?.teamName || 'Bye', result, live, points: pt.total, oppPoints: opp?.total ?? 0, tuh, ac: pt.teamAc, bonusPoints: pt.bonusPoints, bonusesHeard: pt.bonusesHeard });
       for (const pr of pt.playerRows) {
         const player = getPlayer(pt.teamName, pr.name);
         player.gp += tuh > 0 ? pr.tuh / tuh : 0;
@@ -142,23 +175,40 @@ function aggregate(matches) {
     const r = getRound(round);
     r.games += 1;
     for (const pt of perTeam) {
-      r.teamTuh += tuh; r.teamPoints += pt.total; r.bonusPoints += pt.bonusPoints; r.bonuses += pt.positives;
+      r.teamTuh += tuh; r.teamPoints += pt.total; r.bonusPoints += pt.bonusPoints; r.bonuses += pt.bonusesHeard;
       for (const [v, c] of pt.teamAc) { if (v > 0) r.positives += c; if (v < 0) r.negs += c; }
     }
     r.tossups += tuh;
 
-    games.push({ round, gameIndex, tuh, live, teams: perTeam.map((pt) => ({ name: pt.teamName, total: pt.total, bonusPoints: pt.bonusPoints, players: pt.playerRows })) });
+    games.push({ round, gameIndex, tuh, live, teams: perTeam.map((pt) => ({ name: pt.teamName, total: pt.total, bonusPoints: pt.bonusPoints, adjustment: pt.adjustment, bounceback: pt.bounceback, players: pt.playerRows })) });
   }
 
   return { teams, players, rounds, games, answerValues };
+}
+
+// How far into a knockout a round's name says it is (0: it doesn't say), so
+// "Finals" doesn't come before "Quarterfinals".
+export function stageRank(label) {
+  const s = String(label ?? '').toLowerCase();
+  if (/\bround\s*0*\d/.test(s)) return 0;   // "Round 12 (Final)" has its number
+  if (/\bthird[\s-]*place|\b3rd[\s-]*place|consolation|bronze/.test(s)) return 7;
+  if (/final\s*four|semi[\s-]*final|\bsemis?\b|\bsf\s*\d*\b/.test(s)) return 6;
+  if (/elite\s*eight|quarter[\s-]*final|\bquarters\b|\bqf\s*\d*\b/.test(s)) return 5;
+  const of = /\bround\s*of\s*(\d+)/.exec(s);
+  if (of) return Math.max(1, Math.min(8, 8 - Math.round(Math.log2(Number(of[1]) || 2)) + (Number(of[1]) > 2 ? 0 : 1)));
+  if (/octo?[\s-]*final|eighth[\s-]*final/.test(s)) return 4;
+  if (/(grand|super)[\s-]*final/.test(s)) return 9;
+  return /\bfinals?\b|championship/.test(s) ? 8 : 0;
 }
 
 // Rounds in playing order: by the round's number where it has one ("PARAGONE
 // Round 2" before "PARAGONE Round 10"), otherwise by name with numbers compared
 // as numbers. Plain text order put Round 10 second and scrambled every report
 // and the .yft numbering after it.
-function sortRoundLabels(labels) {
+export function sortRoundLabels(labels) {
   return [...labels].sort((a, b) => {
+    const stage = stageRank(a) - stageRank(b);
+    if (stage) return stage;
     const na = roundNumberOf(a), nb = roundNumberOf(b);
     if (na != null && nb != null && na !== nb) return Number(na) - Number(nb);
     return String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: 'base' });
@@ -172,7 +222,7 @@ function sortRoundLabels(labels) {
 // name, or a bare number standing for the round called "Round N" (or a name
 // whose only number it is). Matching names exactly had every PARAGONE game
 // land in "Other Rounds" under "Prelims: 1, 2, 3...".
-function roundNumberOf(label) {
+export function roundNumberOf(label) {
   const named = /\bround\s*(\d+)\b/i.exec(label);
   if (named) return named[1].replace(/^0+(?=\d)/, '');
   const nums = String(label).match(/\d+/g);
@@ -282,7 +332,7 @@ export function liveGameRows(liveMatches, describeRoom = () => null) {
         for (const ac of mp?.answer_counts || []) tossupPoints += num(ac?.answer?.value) * num(ac?.number);
       }
       const name = mt?.team?.name || '?';
-      return { name, total: tossupPoints + num(mt?.bonus_points) + rulingAdjustment(qbj, name) };
+      return { name, total: tossupPoints + num(mt?.bonus_points) + extraPoints(mt) + rulingAdjustment(qbj, name) };
     });
     const room = String(qbj._room ?? '');
     const about = (room && describeRoom(room)) || {};
@@ -316,14 +366,14 @@ export function liveGameRows(liveMatches, describeRoom = () => null) {
 const TOSSUP_PROTEST_RE = /^Tossup protest on tossup #(\d+)\. Team "(.*)" protested because of this reason: "([\s\S]*)"\.$/;
 const BONUS_PROTEST_RE = /^Bonus protest on bonus #(\d+)\. Team "(.*)" protested part (\d+) because of this reason: "([\s\S]*)"\.$/;
 
-function matchTeamTotals(qbj) {
+export function matchTeamTotals(qbj) {
   return (Array.isArray(qbj.match_teams) ? qbj.match_teams : []).map((mt) => {
     let tossupPoints = 0;
     for (const mp of mt?.match_players || []) {
       for (const ac of mp?.answer_counts || []) tossupPoints += num(ac?.answer?.value) * num(ac?.number);
     }
     const name = mt?.team?.name || '?';
-    return { name, total: tossupPoints + num(mt?.bonus_points) + rulingAdjustment(qbj, name) };
+    return { name, total: tossupPoints + num(mt?.bonus_points) + extraPoints(mt) + rulingAdjustment(qbj, name) };
   });
 }
 
@@ -344,9 +394,26 @@ function maxSwing(qbj, type) {
       }
     }
   }
+  // Nobody need have scored on one yet: a bonus that was protested was read.
+  if (type === 'bonus') return 30;
+  if ((qbj.match_questions || []).some((q) => q?.bonus?.question || q?.bonus?.parts?.length)) hasBonuses = true;
   const bonus = hasBonuses ? 30 : 0;
-  if (type === 'bonus') return bonus;
   return 2 * (maxTossup + bonus) + negRefund;
+}
+
+// The notes' entries. A reason typed on several lines is one protest: lines
+// after one that isn't finished yet belong to it.
+function noteLines(notes) {
+  const out = [];
+  let open = false;
+  for (const line of notes.replace(/\r\n?/g, '\n').split('\n')) {
+    const starts = /^(Tossup|Bonus) (protest on|thrown out on) /.test(line);
+    if (open && !starts) out[out.length - 1] += `\n${line}`;
+    else out.push(line);
+    const last = out[out.length - 1];
+    open = /^(Tossup|Bonus) protest on /.test(last) && !TOSSUP_PROTEST_RE.test(last) && !BONUS_PROTEST_RE.test(last);
+  }
+  return out;
 }
 
 export function protestRows(allMatches) {
@@ -356,7 +423,7 @@ export function protestRows(allMatches) {
     if (!qbj || typeof qbj.notes !== 'string') continue;
     const live = qbj._inProgress === true;
     const teams = matchTeamTotals(qbj);
-    for (const line of qbj.notes.split('\n')) {
+    for (const line of noteLines(qbj.notes)) {
       const tossup = line.match(TOSSUP_PROTEST_RE);
       const bonusM = tossup ? null : line.match(BONUS_PROTEST_RE);
       if (!tossup && !bonusM) continue;
@@ -402,6 +469,27 @@ export function protestRows(allMatches) {
     const byRound = Number.isFinite(na) && Number.isFinite(nb) ? na - nb : a.round.localeCompare(b.round);
     return (order[a.status] - order[b.status]) || byRound || a.question - b.question;
   });
+}
+
+// What the games' bonuses look like (for the .yft, whose rules have to fit):
+// parts, the most one part was worth, and whether they bounced back.
+function bonusRules(matches) {
+  let parts = 0, perPart = 0, bounceBack = false;
+  for (const m of matches) {
+    const qbj = m?.qbj || m;
+    if ((qbj?.match_teams || []).some((mt) => mt?.bonus_bounceback_points != null)) bounceBack = true;
+    for (const q of Array.isArray(qbj?.match_questions) ? qbj.match_questions : []) {
+      for (const b of [q?.bonus, q?.replacement_bonus]) {
+        const list = Array.isArray(b?.parts) ? b.parts : [];
+        parts = Math.max(parts, list.length);
+        for (const p of list) {
+          perPart = Math.max(perPart, num(p?.controlled_points), num(p?.bounceback_points));
+          if (num(p?.bounceback_points) > 0) bounceBack = true;
+        }
+      }
+    }
+  }
+  return { parts: parts || 3, perPart: perPart || 10, bounceBack };
 }
 
 export function computeStats(allMatches, structure, describeRoom) {
@@ -476,7 +564,7 @@ export function computeStats(allMatches, structure, describeRoom) {
   const useBonuses = [...global.teams.values()].some((t) => t.bonusPoints > 0);
 
   return {
-    answerValues, getValue, isPower, anyTies, useBonuses,
+    answerValues, getValue, isPower, anyTies, useBonuses, bonusRules: bonusRules(matches),
     phases, rounds, scoreboard, roundNumbers,
     liveGames: liveGameRows(liveMatches, describeRoom),
     teamsGlobal: [...global.teams.values()],

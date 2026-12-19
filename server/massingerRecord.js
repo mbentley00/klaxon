@@ -10,6 +10,9 @@
 // The field has no leading `_`, so buzzpointsGame keeps it; the importer
 // ignores fields it doesn't know.
 
+import { csvCell } from './csv.js';
+
+const norm = (v) => String(v ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
 const teamOf = (board, i) => (Number.isInteger(i) && board.teams?.[i] != null ? String(board.teams[i]) : null);
 
 /**
@@ -22,8 +25,12 @@ export function massingerRecord(board, qbj) {
   // same game. If the teams disagree, say nothing rather than credit the wrong
   // teams with picks.
   const gameTeams = (qbj?.match_teams || []).map((mt) => String(mt?.team?.name ?? '').trim()).filter(Boolean);
+  // (Typed with another case or spacing is the same team; the game's spelling
+  // goes out, since that is what the buzzes are joined on.)
+  const inGame = (n) => gameTeams.find((g) => norm(g) === norm(n));
   const boardTeams = (board.teams || []).map((n) => String(n ?? '').trim());
-  if (gameTeams.length && boardTeams.some((n) => n && !gameTeams.includes(n))) return null;
+  if (gameTeams.length && boardTeams.some((n) => n && !inGame(n))) return null;
+  board = { ...board, teams: boardTeams.map((n) => inGame(n) ?? n) };
 
   // Replay the picks in order: the k-th ban of a category takes its k-th
   // question from the END (the same rule MODAQ's applyMassinger uses); a
@@ -43,7 +50,7 @@ export function massingerRecord(board, qbj) {
       tossups = [i + 1];
     } else {
       sc.protectedBy = a.team;
-      tossups = sc.indexes.filter((i) => !sc.banned.includes(i)).map((i) => i + 1);
+      tossups = sc;   // what it kept is known once every ban is in (below)
     }
     picks.push({
       pick: picks.length + 1,
@@ -56,6 +63,12 @@ export function massingerRecord(board, qbj) {
       by: a.by == null ? null : String(a.by),
       ...(Number.isFinite(a.at) ? { at: new Date(a.at).toISOString() } : {})
     });
+  }
+
+  // A protect covers one question of its category, so the other can still be
+  // banned after it: it kept whatever was never banned.
+  for (const p of picks) {
+    if (!Array.isArray(p.tossups)) { const sc = p.tossups; p.tossups = sc.indexes.filter((i) => !sc.banned.includes(i)).map((i) => i + 1); }
   }
 
   const categories = board.subcats.map((sc) => {
@@ -71,8 +84,8 @@ export function massingerRecord(board, qbj) {
   return {
     // Random bans: drawn by Klaxon, not picked (every pick's team is null).
     mode: random ? 'random_bans' : 'pick_ban',
-    teams: boardTeams,                    // in pick order: [0] picked first
-    first_pick: random ? null : { team: boardTeams[0] ?? null, coin_flip: board.coinFlip === true },
+    teams: board.teams,                   // in pick order: [0] picked first
+    first_pick: random ? null : { team: board.teams[0] ?? null, coin_flip: board.coinFlip === true },
     picks,
     categories,
     banned_tossups: categories.flatMap((c) => c.banned).sort((x, y) => x - y),
@@ -81,11 +94,6 @@ export function massingerRecord(board, qbj) {
     note: 'Tossup numbers are full-packet positions. Banned tossups were read only as tiebreakers.'
   };
 }
-
-const csvCell = (v) => {
-  const s = v == null ? '' : String(v);
-  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-};
 
 /**
  * One CSV row per pick across games, for joining onto buzzpoints:
@@ -97,9 +105,9 @@ export function massingerPicksCsv(games) {
     const m = g.qbj?.massinger;
     if (!m) continue;
     const teams = (g.qbj.match_teams || []).map((mt) => mt?.team?.name ?? '');
-    for (const p of m.picks) {
+    for (const p of Array.isArray(m.picks) ? m.picks : []) {
       rows.push([g.number ?? '', g.round ?? '', g.file ?? '', teams[0] ?? '', teams[1] ?? '', m.mode,
-        p.pick, p.team, p.action, p.category, p.tossups.join(' '), p.by, m.first_pick?.coin_flip ? 'yes' : 'no']);
+        p.pick, p.team, p.action, p.category, (p.tossups || []).join(' '), p.by, m.first_pick?.coin_flip ? 'yes' : 'no']);
     }
   }
   return rows.length > 1 ? rows.map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n' : '';

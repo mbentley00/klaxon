@@ -1,4 +1,4 @@
-import { api, remember, recall, readFileText, $, el } from './util.js';
+import { api, remember, recall, readFileText, readPacketFile, failedFiles, byFileName, $, el } from './util.js';
 import { parseSpreadsheet, toStoredRoster } from './roster-parse.js';
 
 const msg = $('#msg');
@@ -465,16 +465,21 @@ $('#create-tournament').addEventListener('click', async () => {
 });
 
 // Optional multi-packet upload: one round per file, filename → round label.
+// (Round 2 before Round 10.) Files that didn't make it are named in the console,
+// which is the next page.
 async function uploadPackets(r) {
   let uploaded = 0;
-  for (const file of [...($('#t-packet-files').files || [])]) {
+  const failed = [];
+  for (const file of [...($('#t-packet-files').files || [])].sort(byFileName)) {
     try {
-      const packet = JSON.parse(await file.text());
-      if (!Array.isArray(packet.tossups)) throw new Error('no tossups');
+      const packet = await readPacketFile(file);
       const round = file.name.replace(/\.[^.]+$/, '');
       await api('POST', `/api/tournaments/${r.code}/packets`, { directorToken: r.directorToken, round, packet, source: file.name });
       uploaded++;
-    } catch { /* skip invalid file */ }
+    } catch (e) { failed.push({ name: file.name, why: e.message }); }
+  }
+  if (failed.length) {
+    try { sessionStorage.setItem(`kx_created:${r.code}`, `The tournament was created.${failedFiles(failed)}`); } catch { /* storage off */ }
   }
   return uploaded;
 }

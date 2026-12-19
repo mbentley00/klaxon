@@ -24,6 +24,7 @@ import path from 'node:path';
 // browser has to be able to fetch it; nothing in it is browser-specific.
 import { splitIntoTiebreakers } from '../public/js/packet-split.js';
 import { phaseColor } from './stats.js';
+import { registrationsOf } from './qbjroster.js';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -70,6 +71,19 @@ async function writeAtomic(file, text) {
   await fs.rename(tmp, file);
 }
 
+// One change to a file at a time, for the files that are read, changed and
+// written back: two at once (two uploads, two check-ins) would each start from
+// the same copy, and the later write would lose the earlier one's change.
+// `fn` must not take a turn on the same file itself: it would wait for ever.
+const turns = new Map(); // file -> the last change queued on it
+function turn(file, fn) {
+  const next = (turns.get(file) || Promise.resolve()).then(fn, fn);
+  const tail = next.catch(() => {});
+  turns.set(file, tail);
+  tail.then(() => { if (turns.get(file) === tail) turns.delete(file); });
+  return next;
+}
+
 async function readTextOrNull(file) {
   try { return await fs.readFile(file, 'utf8'); }
   catch (e) { if (e.code === 'ENOENT') return null; throw e; }
@@ -84,10 +98,10 @@ function parseJsonOrThrow(text) {
 // Stored as raw text so we hand the exact uploaded file back to MODAQ's
 // parseQbjRegistration. We validate it's JSON on the way in, nothing more.
 
+const rosterFile = (bucket) => path.join(bucketDir(bucket), 'roster.qbj');
 export async function saveRoster(bucket, jsonText) {
   parseJsonOrThrow(jsonText);
-  const file = path.join(bucketDir(bucket), 'roster.qbj');
-  await writeAtomic(file, jsonText);
+  await turn(rosterFile(bucket), () => writeAtomic(rosterFile(bucket), jsonText));
   return { ok: true };
 }
 
@@ -99,12 +113,15 @@ export async function getRoster(bucket) {
 // fold them into the stored registration QBJ so every other room's player pool
 // picks them up. Players are only added to teams the roster already knows —
 // an ad-hoc team a moderator typed in doesn't invent roster entries.
-export async function addMatchPlayersToRoster(bucket, match) {
+export function addMatchPlayersToRoster(bucket, match) {
+  return turn(rosterFile(bucket), () => addMatchPlayersNow(bucket, match));
+}
+async function addMatchPlayersNow(bucket, match) {
   const text = await getRoster(bucket);
   if (!text) return 0;
   let roster;
   try { roster = JSON.parse(text); } catch { return 0; }
-  const registrations = Array.isArray(roster?.registrations) ? roster.registrations : [];
+  const registrations = registrationsOf(roster) || [];
   const teamPlayers = new Map(); // team name -> live reference to its players array
   for (const reg of registrations) {
     for (const team of reg?.teams || []) {
@@ -117,7 +134,7 @@ export async function addMatchPlayersToRoster(bucket, match) {
   for (const mt of match?.match_teams || []) {
     const players = teamPlayers.get(String(mt?.team?.name ?? ''));
     if (!players) continue;
-    const have = new Set(players.map((p) => String(p?.name ?? '').trim().toLowerCase()));
+    const have = new Set(players.map((p) => String((typeof p === 'string' ? p : p?.name) ?? '').trim().toLowerCase()));
     for (const mp of mt?.match_players || []) {
       const name = String(mp?.player?.name ?? '').trim();
       if (!name || have.has(name.toLowerCase())) continue;
@@ -126,7 +143,7 @@ export async function addMatchPlayersToRoster(bucket, match) {
       added++;
     }
   }
-  if (added > 0) await saveRoster(bucket, JSON.stringify(roster, null, 2));
+  if (added > 0) await writeAtomic(rosterFile(bucket), JSON.stringify(roster, null, 2));
   return added;
 }
 
@@ -143,6 +160,8 @@ async function getPacketMeta(bucket) {
   try { const m = JSON.parse(text); return m && typeof m === 'object' ? m : {}; }
   catch { return {}; }
 }
+// Every change to it (and to the packet files it describes) takes its turn.
+const packetTurn = (bucket, fn) => turn(path.join(bucketDir(bucket), 'packets', '_meta.json'), fn);
 async function setPacketMeta(bucket, meta) {
   await writeAtomic(path.join(bucketDir(bucket), 'packets', '_meta.json'), JSON.stringify(meta, null, 2));
 }
@@ -164,33 +183,35 @@ export async function savePacket(bucket, round, jsonText, opts = {}) {
   const packet = parseJsonOrThrow(jsonText);
   if (!packet || !Array.isArray(packet.tossups)) throw new Error('bad_packet');
   const name = safeName(round, 'round');
-  const file = path.join(bucketDir(bucket), 'packets', `${name}.json`);
-  await writeAtomic(file, jsonText);
-  const meta = await getPacketMeta(bucket);
-  const prev = meta[name] || {};
-  meta[name] = {
-    visible: typeof opts.visible === 'boolean' ? opts.visible : (prev.visible ?? false),
-    tiebreaker: typeof opts.tiebreaker === 'boolean' ? opts.tiebreaker : (prev.tiebreaker ?? false),
-    // Counted here because the packet is already parsed; the console uses it to
-    // know a round has more than one question in it, and so is worth splitting.
-    // Rounds uploaded before this was recorded simply don't have it.
-    tossups: packet.tossups.length,
-    uploadedAt: Date.now(),
-    // The room whose moderator uploaded it, or null for the director's. A
-    // moderator may replace only their own room's upload (see packetOwner).
-    uploadedBy: opts.uploadedBy !== undefined ? opts.uploadedBy : (prev.uploadedBy ?? null),
-    // The name of the file it came from, less the extension: what a game's
-    // QBJ `packets` field names, since buzzpoint importers match that against
-    // the set's packet file names. The round label is only a label ("1",
-    // "Round 1"). Every save is a new file, so one sent without a name (an
-    // older moderator page) leaves the round with none, not the last file's.
-    ...(sourceName(opts.source) ? { source: sourceName(opts.source) } : {}),
-    // A new version of a round keeps its place in the director's order.
-    ...(Number.isFinite(prev.order) ? { order: prev.order } : {}),
-  };
-  await setPacketMeta(bucket, meta);
-  return { round: name, visible: meta[name].visible, tiebreaker: meta[name].tiebreaker, tossups: meta[name].tossups,
-    source: meta[name].source };
+  return packetTurn(bucket, async () => {
+    const file = path.join(bucketDir(bucket), 'packets', `${name}.json`);
+    await writeAtomic(file, jsonText);
+    const meta = await getPacketMeta(bucket);
+    const prev = meta[name] || {};
+    meta[name] = {
+      visible: typeof opts.visible === 'boolean' ? opts.visible : (prev.visible ?? false),
+      tiebreaker: typeof opts.tiebreaker === 'boolean' ? opts.tiebreaker : (prev.tiebreaker ?? false),
+      // Counted here because the packet is already parsed; the console uses it to
+      // know a round has more than one question in it, and so is worth splitting.
+      // Rounds uploaded before this was recorded simply don't have it.
+      tossups: packet.tossups.length,
+      uploadedAt: Date.now(),
+      // The room whose moderator uploaded it, or null for the director's. A
+      // moderator may replace only their own room's upload (see packetOwner).
+      uploadedBy: opts.uploadedBy !== undefined ? opts.uploadedBy : (prev.uploadedBy ?? null),
+      // The name of the file it came from, less the extension: what a game's
+      // QBJ `packets` field names, since buzzpoint importers match that against
+      // the set's packet file names. The round label is only a label ("1",
+      // "Round 1"). Every save is a new file, so one sent without a name (an
+      // older moderator page) leaves the round with none, not the last file's.
+      ...(sourceName(opts.source) ? { source: sourceName(opts.source) } : {}),
+      // A new version of a round keeps its place in the director's order.
+      ...(Number.isFinite(prev.order) ? { order: prev.order } : {}),
+    };
+    await setPacketMeta(bucket, meta);
+    return { round: name, visible: meta[name].visible, tiebreaker: meta[name].tiebreaker, tossups: meta[name].tossups,
+      source: meta[name].source };
+  });
 }
 
 // Is there already a packet under this round label, and who put it there?
@@ -241,10 +262,12 @@ export async function listPackets(bucket) {
 
 async function setPacketFlag(bucket, round, flag, value) {
   const name = safeName(round, 'round');
-  const meta = await getPacketMeta(bucket);
-  meta[name] = { ...(meta[name] || {}), [flag]: !!value };
-  await setPacketMeta(bucket, meta);
-  return { round: name, [flag]: !!value };
+  return packetTurn(bucket, async () => {
+    const meta = await getPacketMeta(bucket);
+    meta[name] = { ...(meta[name] || {}), [flag]: !!value };
+    await setPacketMeta(bucket, meta);
+    return { round: name, [flag]: !!value };
+  });
 }
 export const setPacketVisibility = (bucket, round, visible) => setPacketFlag(bucket, round, 'visible', visible);
 export const setPacketTiebreaker = (bucket, round, tiebreaker) => setPacketFlag(bucket, round, 'tiebreaker', tiebreaker);
@@ -252,7 +275,10 @@ export const setPacketTiebreaker = (bucket, round, tiebreaker) => setPacketFlag(
 // The director's drag-to-reorder: `rounds` is the whole list, top to bottom.
 // Names that aren't stored rounds are ignored; stored rounds missing from it
 // lose their place and fall to the end, sorted by name.
-export async function setPacketOrder(bucket, rounds) {
+export function setPacketOrder(bucket, rounds) {
+  return packetTurn(bucket, () => setPacketOrderNow(bucket, rounds));
+}
+async function setPacketOrderNow(bucket, rounds) {
   const meta = await getPacketMeta(bucket);
   const stored = new Set((await listPackets(bucket)).map((p) => p.round));
   for (const name of Object.keys(meta)) delete meta[name].order;
@@ -270,7 +296,10 @@ export async function setPacketOrder(bucket, rounds) {
 // under the wrong round, say). Its order, release state, tiebreaker flag and
 // file name go with it. Games already filed keep the label they were played
 // under. 'not_found' / 'exists' / 'bad_name' when it can't be done.
-export async function renamePacket(bucket, from, to) {
+export function renamePacket(bucket, from, to) {
+  return packetTurn(bucket, () => renamePacketNow(bucket, from, to));
+}
+async function renamePacketNow(bucket, from, to) {
   const a = safeName(from, 'round');
   const wanted = String(to ?? '').trim();
   if (!wanted) return { error: 'bad_name' };
@@ -286,7 +315,10 @@ export async function renamePacket(bucket, from, to) {
   return { round: b };
 }
 
-export async function deletePacket(bucket, round) {
+export function deletePacket(bucket, round) {
+  return packetTurn(bucket, () => deletePacketNow(bucket, round));
+}
+async function deletePacketNow(bucket, round) {
   const name = safeName(round, 'round');
   await fs.rm(path.join(bucketDir(bucket), 'packets', `${name}.json`), { force: true });
   const meta = await getPacketMeta(bucket);
@@ -327,8 +359,11 @@ export async function getTiebreakerUsage(bucket) {
   try { const a = JSON.parse(text); return Array.isArray(a) ? a : []; } catch { return []; }
 }
 
-export async function addTiebreakerUsage(bucket, entry) {
+export function addTiebreakerUsage(bucket, entry) {
   const file = path.join(bucketDir(bucket), 'tiebreakers-usage.json');
+  return turn(file, () => addTiebreakerUsageNow(bucket, file, entry));
+}
+async function addTiebreakerUsageNow(bucket, file, entry) {
   const list = await getTiebreakerUsage(bucket);
   const normalized = {
     tbRound: String(entry?.tbRound ?? ''),
@@ -444,7 +479,10 @@ export async function getRosterAlerts(bucket) {
   }
 }
 
-export async function addRosterAlert(bucket, alert) {
+export function addRosterAlert(bucket, alert) {
+  return turn(rosterAlertsFile(bucket), () => addRosterAlertNow(bucket, alert));
+}
+async function addRosterAlertNow(bucket, alert) {
   const list = await getRosterAlerts(bucket);
   // One entry per player per room: a reconnect isn't news.
   const key = (a) => `${a.room}|${a.playerId}`;
@@ -456,7 +494,7 @@ export async function addRosterAlert(bucket, alert) {
 }
 
 export async function clearRosterAlerts(bucket) {
-  await writeAtomic(rosterAlertsFile(bucket), '[]');
+  await turn(rosterAlertsFile(bucket), () => writeAtomic(rosterAlertsFile(bucket), '[]'));
 }
 
 // --- MASSINGER pick/ban boards ---------------------------------------------
@@ -550,7 +588,12 @@ export async function listGames(roomCode) {
 // per-change sync) overwrites the same file, so the tournament ends up with one
 // current QBJ per match instead of hundreds of timestamped duplicates. The file
 // mtime records when it was last synced.
-export async function saveExport(bucket, { room, round, qbj, inProgress = false, currentQuestion, regulation, at }) {
+export function saveExport(bucket, game) {
+  // (In turn with the director's rulings, which are written into the same file.)
+  const name = `${safeName(game.room, 'room')}-${safeName(game.round, 'r')}.qbj`;
+  return turn(path.join(bucketDir(bucket), 'exports', name), () => saveExportNow(bucket, game));
+}
+async function saveExportNow(bucket, { room, round, qbj, inProgress = false, currentQuestion, regulation, at }) {
   const roomPart = safeName(room, 'room');
   const roundPart = safeName(round, 'r');
   const filename = `${roomPart}-${roundPart}.qbj`;
@@ -567,6 +610,11 @@ export async function saveExport(bucket, { room, round, qbj, inProgress = false,
     // from an earlier question index) must not flip it back to "live".
     const prev = await previousExport(file);
     const same = prev && prev.teams === matchTeamNames(obj);
+    // The director's rulings live in this file and nowhere else (the reader's
+    // page doesn't have them): the same game keeps them. Only
+    // setProtestRuling makes one.
+    delete obj._protestRulings;
+    if (same && prev.rulings) obj._protestRulings = prev.rulings;
     if (inProgress && !(same && !prev.inProgress)) {
       obj._inProgress = true;
       // Which question the reader is on, plus when the game first went live, so
@@ -585,10 +633,11 @@ export async function saveExport(bucket, { room, round, qbj, inProgress = false,
 // What the last save of each stats file said about its game, so a live
 // re-sync doesn't read and parse the file twice to find out (see saveExport).
 // Kept for files written this run; anything else is read once.
-const exportNotes = new Map(); // file -> { teams, inProgress, startedAt } | null
+const exportNotes = new Map(); // file -> { teams, inProgress, startedAt, rulings } | null
 function noteExport(file, obj) {
   exportNotes.set(file, obj && typeof obj === 'object'
-    ? { teams: matchTeamNames(obj), inProgress: obj._inProgress === true, startedAt: obj._startedAt }
+    ? { teams: matchTeamNames(obj), inProgress: obj._inProgress === true, startedAt: obj._startedAt,
+      rulings: obj._protestRulings && Object.keys(obj._protestRulings).length ? structuredClone(obj._protestRulings) : null }
     : null);
 }
 async function previousExport(file) {
@@ -625,8 +674,11 @@ export async function getMatch(bucket, room, round) {
   } catch { return null; }
 }
 
-export async function setProtestRuling(bucket, { room, round, type, question, part, team, status, note, adjustments, resolution, gameplay }) {
-  const file = path.join(bucketDir(bucket), 'exports', `${safeName(room, 'room')}-${safeName(round, 'r')}.qbj`);
+export function setProtestRuling(bucket, ruling) {
+  const file = path.join(bucketDir(bucket), 'exports', `${safeName(ruling.room, 'room')}-${safeName(ruling.round, 'r')}.qbj`);
+  return turn(file, () => setProtestRulingNow(file, ruling));
+}
+async function setProtestRulingNow(file, { type, question, part, team, status, note, adjustments, resolution, gameplay }) {
   const text = await readTextOrNull(file);
   if (text == null) return null;
   let obj;
@@ -657,6 +709,7 @@ export async function setProtestRuling(bucket, { room, round, type, question, pa
   obj._protestRulings = rulings;
   const written = JSON.stringify(obj, null, 2);
   await writeAtomic(file, written);
+  noteExport(file, obj);
   exportWritten(file, written);
   return rulings[key] ?? { cleared: true };
 }
@@ -674,10 +727,20 @@ async function getRemoved(bucket) {
 const isRemoved = (removed, filename, qbj) =>
   !!removed[filename] && removed[filename].teams === matchTeamNames(qbj);
 
-export async function setExportRemoved(bucket, filename, remove) {
-  const safe = safeName(String(filename || ''), '').replace(/\.qbj$/, '');
-  if (!safe) throw new Error('no_export');
-  const f = `${safe}.qbj`;
+// A stats file's name as a caller gives it back, or null when it can't be one.
+// Taken as it is: the names are ours (saveExport), and cleaning one again would
+// cut a long one short and miss the file.
+function exportName(filename) {
+  const f = `${String(filename || '').replace(/\.qbj$/, '')}.qbj`;
+  return /^[A-Za-z0-9 _-][A-Za-z0-9 _.-]{0,150}\.qbj$/.test(f) ? f : null;
+}
+
+export function setExportRemoved(bucket, filename, remove) {
+  return turn(path.join(bucketDir(bucket), 'exports', '_removed.json'), () => setExportRemovedNow(bucket, filename, remove));
+}
+async function setExportRemovedNow(bucket, filename, remove) {
+  const f = exportName(filename);
+  if (!f) throw new Error('no_export');
   const text = await readTextOrNull(path.join(bucketDir(bucket), 'exports', f));
   if (text == null) throw new Error('no_export');
   const removed = await getRemoved(bucket);
@@ -820,9 +883,8 @@ export function exportsVersion(bucket) {
 }
 
 export async function getExport(bucket, filename) {
-  const safe = safeName(filename, '').replace(/\.qbj$/, '');
-  if (!safe) return null;
-  return readTextOrNull(path.join(bucketDir(bucket), 'exports', `${safe}.qbj`));
+  const f = exportName(filename);
+  return f ? readTextOrNull(path.join(bucketDir(bucket), 'exports', f)) : null;
 }
 
 // --- errata ----------------------------------------------------------------
@@ -839,18 +901,8 @@ export async function getErrata(bucket) {
 
 const scopeKey = (e) => `${String(e?.room || '').toUpperCase()}|${String(e?.round ?? '')}`;
 
-// One change to a bucket's errata.json at a time: each is read, change, write,
-// and two at once (a moderator's save and a player's, or two players') would
-// lose one.
-const errataQueues = new Map();
-function errataTurn(bucket, fn) {
-  const key = bucketDir(bucket);
-  const next = (errataQueues.get(key) || Promise.resolve()).then(fn, fn);
-  const tail = next.catch(() => {});
-  errataQueues.set(key, tail);
-  tail.then(() => { if (errataQueues.get(key) === tail) errataQueues.delete(key); });
-  return next;
-}
+// A moderator's save and a player's, or two players', can land together.
+const errataTurn = (bucket, fn) => turn(path.join(bucketDir(bucket), 'errata.json'), fn);
 
 // Replace all of the MODERATOR's errata for the (room, round) scope with
 // `entries`, leaving other scopes (and what players sent, see
@@ -1138,6 +1190,8 @@ export async function getMembers(bucket) {
   try { const a = JSON.parse(text); return Array.isArray(a) ? a : []; } catch { return []; }
 }
 
+// Every change to it takes its turn.
+const membersTurn = (bucket, fn) => turn(path.join(bucketDir(bucket), 'members.json'), fn);
 async function saveMembers(bucket, members) {
   await writeAtomic(path.join(bucketDir(bucket), 'members.json'), JSON.stringify(members, null, 2));
 }
@@ -1145,7 +1199,10 @@ async function saveMembers(bucket, members) {
 // Idempotent: a reader requesting access that already exists keeps their status.
 // `scope: 'assigned'` (the bye-reader invite) starts them with no rounds at
 // all, so approving them gives them nothing until the director assigns some.
-export async function requestMembership(bucket, accountId, username, { scope } = {}) {
+export function requestMembership(bucket, accountId, username, opts = {}) {
+  return membersTurn(bucket, () => requestMembershipNow(bucket, accountId, username, opts));
+}
+async function requestMembershipNow(bucket, accountId, username, { scope } = {}) {
   const members = await getMembers(bucket);
   let m = members.find((x) => x.accountId === accountId);
   if (!m) {
@@ -1157,7 +1214,10 @@ export async function requestMembership(bucket, accountId, username, { scope } =
   return m;
 }
 
-export async function setMemberStatus(bucket, accountId, status) {
+export function setMemberStatus(bucket, accountId, status) {
+  return membersTurn(bucket, () => setMemberStatusNow(bucket, accountId, status));
+}
+async function setMemberStatusNow(bucket, accountId, status) {
   const allowed = new Set(['pending', 'approved', 'denied']);
   const s = allowed.has(status) ? status : 'pending';
   const members = await getMembers(bucket);
@@ -1170,7 +1230,10 @@ export async function setMemberStatus(bucket, accountId, status) {
 }
 
 // The director's own account, flagged so they hear about access requests.
-export async function markDirector(bucket, accountId) {
+export function markDirector(bucket, accountId) {
+  return membersTurn(bucket, () => markDirectorNow(bucket, accountId));
+}
+async function markDirectorNow(bucket, accountId) {
   const members = await getMembers(bucket);
   const m = members.find((x) => x.accountId === accountId);
   if (!m || m.director) return;
@@ -1194,7 +1257,10 @@ export async function getMember(bucket, accountId) {
  * 'assigned': only the { round, room } pairs listed — someone who plays and
  * reads on their byes, who must never open a packet their team still plays.
  */
-export async function setMemberAccess(bucket, accountId, { scope, assignments } = {}) {
+export function setMemberAccess(bucket, accountId, access = {}) {
+  return membersTurn(bucket, () => setMemberAccessNow(bucket, accountId, access));
+}
+async function setMemberAccessNow(bucket, accountId, { scope, assignments } = {}) {
   const members = await getMembers(bucket);
   const m = members.find((x) => x.accountId === accountId);
   if (!m) return null;

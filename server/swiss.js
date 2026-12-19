@@ -17,6 +17,8 @@
 //   meet in bracket order, never re-seeded.
 // ---------------------------------------------------------------------------
 
+import { matchTeamTotals, rulingAdjustment } from './stats.js';
+
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 export const pairKey = (a, b) => (a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`);
 
@@ -26,7 +28,12 @@ export function matchResult(qbj) {
   const names = mts.map((mt) => String(mt?.team?.name ?? ''));
   const points = names.map(() => 0);
   const ti = (name) => names.indexOf(String(name ?? ''));
-  for (const q of Array.isArray(qbj?.match_questions) ? qbj.match_questions : []) {
+  // The same total the stats pages show, rulings included. A game with no
+  // player lines is added up from its questions.
+  const lines = mts.some((mt) => mt?.match_players?.some((mp) => mp?.answer_counts?.length) || num(mt?.bonus_points));
+  if (lines) matchTeamTotals(qbj).forEach((t, i) => { points[i] = t.total; });
+  else names.forEach((n, i) => { points[i] += rulingAdjustment(qbj, n); });
+  for (const q of !lines && Array.isArray(qbj?.match_questions) ? qbj.match_questions : []) {
     let winner = -1;
     for (const b of Array.isArray(q?.buzzes) ? q.buzzes : []) {
       const i = ti(b?.team?.name);
@@ -103,6 +110,25 @@ function shuffled(list, seedText) {
   return out;
 }
 
+const sameSchool = (a, b) => !!a.school && a.school === b.school;
+// Round 1 with no two teams of a school paired, if it can be done: each such
+// pair trades its lower team with the nearest pair that leaves neither with a
+// same-school game (failing that, its lower team for another's upper one).
+function splitSchools(pairs) {
+  pairs.forEach((p, i) => {
+    if (!sameSchool(p[0], p[1])) return;
+    const near = pairs.map((_, j) => j).filter((j) => j !== i).sort((x, y) => Math.abs(x - i) - Math.abs(y - i) || x - y);
+    for (const side of [1, 0]) {
+      for (const j of near) {
+        const q = pairs[j], other = q[1 - side];
+        if (sameSchool(p[0], q[side]) || sameSchool(p[1], other)) continue;
+        [p[1], q[side]] = [q[side], p[1]];
+        return;
+      }
+    }
+  });
+}
+
 const REMATCH = 1e6, SCHOOL = 1e4, GAP = 100;
 
 /**
@@ -129,8 +155,10 @@ export function pairRound(ranked, played, options = {}) {
       : [...pool].sort((a, b) => (a.seed - b.seed) || a.name.localeCompare(b.name));
     const half = order.length / 2;
     const pairs = [];
-    for (let i = 0; i < half; i++) pairs.push([order[i].name, order[i + half].name]);
-    return { pairs, bye, notes };
+    for (let i = 0; i < half; i++) pairs.push([order[i], order[i + half]]);
+    if (options.avoidSchool !== false) splitSchools(pairs);
+    for (const [a, b] of pairs) if (sameSchool(a, b)) notes.push(`Same school: ${a.name} and ${b.name}.`);
+    return { pairs: pairs.map(([a, b]) => [a.name, b.name]), bye, notes };
   }
 
   const n = pool.length;

@@ -17,7 +17,7 @@ import * as resolution from './resolution.js';
 import * as shootout from './shootout.js';
 import { renderReport, PAGES } from './yellowfruit.js';
 import { computeBuzzpoints, renderBuzzpointsCsv, renderBuzzpointsHtml } from './buzzpoints.js';
-import { tournamentBuzzpointsExport, roundNumbers, gameFileName, buzzpointsGame, gamePacketName } from './buzzpointsZip.js';
+import { tournamentBuzzpointsExport, withPacketlessRounds, roundNumbers, gameFileName, buzzpointsGame, gamePacketName } from './buzzpointsZip.js';
 import { massingerRecord } from './massingerRecord.js';
 import { sendEmail, emailEnabled, feedbackBody, FEEDBACK_TO } from './email.js';
 import { startWatchdog } from './watchdog.js';
@@ -31,7 +31,7 @@ import { checkMassingerPacket } from './massingerCheck.js';
 import * as accounts from './accounts.js';
 import { parseYellowFruit, planImport } from './yfimport.js';
 import { buildYft } from './yft.js';
-import { parseQbjRoster } from './qbjroster.js';
+import { parseQbjRoster, registrationsOf } from './qbjroster.js';
 import { summarizeQbj, summarizeModaq } from './gamesummary.js';
 import * as gameEnd from './gameEnd.js';
 import * as gameday from './gameday.js';
@@ -1537,10 +1537,17 @@ app.post('/api/tournaments/:code/yf-import', ah(async (req, res) => {
   if (games.length === 0) return res.status(400).json({ error: 'no_games_in_file' });
 
   const bucket = { kind: 't', code: t.code };
-  const existing = await artifacts.readAllExports(bucket);
-  const plan = planImport(games, existing);
-  let updated = 0, added = 0;
+  const [existing, structure, packets] = await Promise.all([
+    artifacts.readAllExports(bucket, { includeRemoved: true }),
+    artifacts.getStructure(bucket).catch(() => null), artifacts.listPackets(bucket)]);
+  const plan = planImport(games, existing, {
+    labels: [...packets.map((p) => p.round), ...(t.schedule || []).map((r) => r.round)],
+    // (Numbered as the .yft export numbers them: from the games in the stats.)
+    roundNumbers: computeStats(await artifacts.readAllExports(bucket), structure).roundNumbers
+  });
+  let updated = 0, added = 0, unchanged = 0;
   for (const step of plan) {
+    if (step.action === 'same') { unchanged++; continue; }
     await artifacts.saveExport(bucket, {
       room: step.room, round: step.round,
       qbj: { ...step.match, _yfImported: true },
@@ -1548,7 +1555,7 @@ app.post('/api/tournaments/:code/yf-import', ah(async (req, res) => {
     });
     if (step.action === 'update') updated++; else added++;
   }
-  res.json({ updated, added });
+  res.json({ updated, added, unchanged });
 }));
 
 // Protests lodged in MODAQ, with whether each can still change its game's
@@ -1691,15 +1698,9 @@ async function yftFor(t) {
     artifacts.getStructure(bucket).catch(() => null),
     artifacts.getRoster(bucket).catch(() => null)
   ]);
-  // The stored roster is a registration QBJ: registrations at the top, or a
-  // { version, objects } file of them.
+  // The stored roster is a registration QBJ, in any of the shapes qbjroster.js takes.
   let reg = null;
-  try {
-    const parsed = roster ? JSON.parse(roster) : null;
-    const objs = Array.isArray(parsed?.objects) ? parsed.objects : [parsed];
-    const registrations = objs.flatMap((o) => (o?.type === 'Registration' ? [o] : o?.registrations || []));
-    reg = { registrations };
-  } catch { reg = null; }
+  try { reg = { registrations: (roster && registrationsOf(JSON.parse(roster))) || [] }; } catch { reg = null; }
   return buildYft(t, computeStats(matches, structure), reg);
 }
 
@@ -1919,7 +1920,8 @@ async function swissContext(t) {
   const label = (r) => (Number(r) <= N ? `Round ${r}` : labels[String(r)] || `Round ${r}`);
   const status = (round, pair, room) => {
     const g = gameFor(round, pair);
-    if (g?.final) return { state: 'saved', winner: g.winner, score: g.points };
+    // (In the pairing's order: the game may have the teams the other way round.)
+    if (g?.final) return { state: 'saved', winner: g.winner, score: pair.map((n) => g.points[g.teams.indexOf(n)] ?? 0) };
     const live = g || (store.getRoom(room)?.liveGame && String(store.getRoom(room).liveGame.round) === String(round));
     return { state: live ? 'live' : 'waiting' };
   };
@@ -1937,9 +1939,28 @@ async function swissContext(t) {
   const ctx = { t, st, N, pf, size, teams, rows, active, played, swissPlayed, swissLabels, playoffLabels, finals, rr, rooms, gameFor, label, status, tierRank };
   // Whether the round robin is done (every game published and saved), and what
   // the final then needs.
-  ctx.rrDone = () => pf === 'roundrobin' && !!st.playoff && playoffLabels.every((r) => st.published[r]
-    && st.published[r].pairings.every((p) => gameFor(r, p.teams)?.final));
+  const roundDone = (r) => !!st.published[r] && st.published[r].pairings.every((p) => gameFor(r, p.teams)?.final);
+  // (Carryover can cover every game there was to play: then it is done when
+  // the Swiss rounds are.)
+  ctx.rrDone = () => pf === 'roundrobin' && (playoffLabels.length ? !!st.playoff && playoffLabels.every(roundDone)
+    : !!rr.tiers?.length && swissLabels.every(roundDone));
   ctx.decision = () => (ctx.rrDone() && rr.tiers?.length ? swiss.finalDecision(tierRank(rr.tiers[0]), f.championship) : null);
+  const winnerOf = (r) => { const p = st.published[r]?.pairings?.[0]; const g = p && gameFor(r, p.teams); return g?.final ? g.winner : null; };
+  // Who won it all, once that is settled on the buzzer or in the standings.
+  ctx.champion = () => {
+    if (pf === 'single') return playoffLabels.length ? winnerOf(playoffLabels.at(-1)) : null;
+    const d = ctx.decision();
+    if (!d) return null;
+    if (!d.needed) return d.champion;
+    const first = winnerOf(finals[0]);
+    return !d.advantaged || first === d.leader ? first : winnerOf(finals[1]);
+  };
+  // What has to finish before a final can be set up, or null.
+  ctx.finalWaits = (r) => {
+    if (!finals.includes(String(r))) return null;
+    if (!ctx.rrDone()) return 'playoffs_unfinished';
+    return String(r) === finals[1] && !roundDone(finals[0]) ? 'bracket_waiting' : null;
+  };
   // A final round that won't be played: no final needed, or the leader
   // already won game 1 of an advantaged final.
   ctx.skip = (r) => {
@@ -2017,10 +2038,12 @@ function swissProposal(ctx, round) {
       games = (ctx.rr.rounds[k] || []).map((g) => ({ teams: g.teams, tier: g.tier }));
     }
   } else if (ctx.finals.includes(String(r))) {
-    if (!ctx.rrDone()) return { error: 'playoffs_unfinished' };
+    if (ctx.finalWaits(r)) return { error: ctx.finalWaits(r) };
     const skip = ctx.skip(r);
     if (skip) return { error: 'no_final_needed', detail: skip };
     const d = ctx.decision();
+    // Nothing to play before the final (all carried over): the tiers are fixed here.
+    if (!ctx.st.playoff) playoff = { ...ctx.rr, tierSize: ctx.t.format?.playoffTier || 6, carryover: ctx.t.format?.playoffCarryover !== false };
     games = [{ teams: d.teams, tier: ctx.rr.tiers[0].name }];
     notes = [d.advantaged
       ? `Advantaged final: ${d.leader} finished a game ahead, so ${d.challenger} has to win twice.`
@@ -2053,10 +2076,9 @@ app.get('/api/tournaments/:code/swiss', ah(async (req, res) => {
   const prev = next ? rounds.find((r) => r.round === String(Number(next.round) - 1)) : null;
   const f = t.format || {};
   // The round robin's tiers, each with its standings, once they are drawn.
-  const tiers = ctx.pf === 'roundrobin' && ctx.st.playoff ? ctx.st.playoff.tiers.map((tr) => ({
+  const tiers = ctx.pf === 'roundrobin' && (ctx.st.playoff || ctx.rrDone()) ? ctx.rr.tiers.map((tr) => ({
     name: tr.name, standings: ctx.tierRank(tr).map((x, i) => ({ rank: i + 1, name: x.name, record: swiss.record(x), pp20: x.pp20 })),
   })) : null;
-  const decision = ctx.decision();
   res.json({
     enabled: f.swiss === true, rounds: ctx.N, playoffFormat: ctx.pf, playoffSize: ctx.size,
     playoffTier: f.playoffTier || 6, playoffCarryover: f.playoffCarryover !== false, championship: f.championship || 'none',
@@ -2066,7 +2088,9 @@ app.get('/api/tournaments/:code/swiss', ah(async (req, res) => {
     standings: swissStandingsView(ctx), schedule: rounds.filter((r) => r.published || !r.skip), next: next?.round || null,
     nextReady: !next || next.round === '1' || !prev || prev.progress.saved === prev.progress.total,
     seeds: ctx.st.seeds || null, dropped: ctx.st.dropped, tiers,
-    champion: decision && !decision.needed ? decision.champion : null,
+    champion: ctx.champion(),
+    // Whether the next round could be paired with games still unsaved: never a final.
+    canForce: !next || !ctx.finals.includes(next.round),
     finished: !next && rounds.length > 0,
   });
 }));
@@ -2095,6 +2119,7 @@ app.post('/api/tournaments/:code/swiss/publish', ah(async (req, res) => {
   if (!ctx.allLabels().includes(round)) return res.status(400).json({ error: 'no_such_round' });
   if (ctx.st.published[round]) return res.status(409).json({ error: 'already_published' });
   if (r > 1 && !ctx.st.published[String(r - 1)]) return res.status(400).json({ error: 'previous_not_published' });
+  if (ctx.finalWaits(round)) return res.status(400).json({ error: ctx.finalWaits(round) });
   if (ctx.skip(round)) return res.status(400).json({ error: 'no_final_needed', detail: ctx.skip(round) });
   const known = new Set(ctx.teams.map((x) => x.name));
   const roomCodes = new Set(ctx.rooms.map((x) => x.code));
@@ -2111,7 +2136,7 @@ app.post('/api/tournaments/:code/swiss/publish', ah(async (req, res) => {
     }
     if (!roomCodes.has(room) || usedRooms.has(room)) return res.status(400).json({ error: 'bad_room', room });
     usedRooms.add(room);
-    pairings.push({ room, teams, ...(p?.tier ? { tier: String(p.tier).slice(0, 40) } : {}) });
+    pairings.push({ room, teams });
   }
   if (!pairings.length) return res.status(400).json({ error: 'no_pairings' });
   const bye = r <= ctx.N && b.bye && known.has(String(b.bye)) && !seen.has(String(b.bye)) ? String(b.bye) : null;
@@ -2125,6 +2150,14 @@ app.post('/api/tournaments/:code/swiss/publish', ah(async (req, res) => {
       if (seeds.length !== ctx.size) seeds = p.seeds || null;
     }
     if (ctx.pf === 'roundrobin') playoff = p.playoff || null;
+  }
+  // Each playoff game's tier, from the tiers as drawn (a game the director made
+  // across two of them has none).
+  if (ctx.pf === 'roundrobin' && r > ctx.N) {
+    for (const p of pairings) {
+      const tier = (playoff || ctx.rr).tiers.find((x) => p.teams.every((n) => x.teams.includes(n)));
+      if (tier) p.tier = tier.name;
+    }
   }
   store.publishSwissRound(t, round, { pairings, bye, notes: Array.isArray(b.notes) ? b.notes.map((x) => String(x).slice(0, 300)).slice(0, 50) : [], seeds, playoff });
   // Swiss rounds and the playoffs as phases (round-robin tiers as divisions),
@@ -2626,7 +2659,12 @@ app.get('/api/rooms/:code/shootout/export.zip', ah(async (req, res) => {
   const games = {};
   for (const { qbj } of await artifacts.readAllExports(bucket)) {
     const id = String(qbj?._round ?? '');
-    if (ids.has(id) && String(qbj?._room ?? '').toUpperCase() === room.code) games[id] = qbj;
+    if (!ids.has(id) || String(qbj?._room ?? '').toUpperCase() !== room.code) continue;
+    // Not the packet being read this minute. (One the room has moved on from,
+    // or stopped reading, is over even if nobody pressed Save: a shootout's
+    // games stay marked live until then.)
+    if (qbj._inProgress === true && id === session.current && Date.now() - (room.liveGame?.at || 0) < LIVE_GAME_IDLE_MS) continue;
+    games[id] = qbj;
   }
   const packets = {};
   for (const p of session.packets) {
@@ -3147,7 +3185,7 @@ app.get('/t/:code/buzzpoints.zip', ah(async (req, res) => {
   const gamesOnly = req.query.games === '1';
   const byRound = new Map(rounds.filter((r) => r.packet).map((r) => [String(r.round), r.packet]));
   const { matches, warnings } = await inPacketNumbers(await artifacts.readAllExports(bucket), byRound);
-  const { files, games } = tournamentBuzzpointsExport(t, rounds, matches, { gamesOnly });
+  const { files, games } = tournamentBuzzpointsExport(t, gamesOnly ? withPacketlessRounds(rounds, matches) : rounds, matches, { gamesOnly });
   if (games === 0) return res.status(404).send(gamesOnly ? 'No finished games yet.' : 'No finished games with a packet yet.');
   // Every buzz attempt Klaxon kept, including the ones that lost the race,
   // which no QBJ holds. Beside data/, so the importer never reads it.
@@ -5420,6 +5458,7 @@ io.on('connection', (socket) => {
     const actor = store.protestActor(room, ctx.playerId);
     if (!actor) return ack?.({ error: 'not_player' });
     const sheet = room.scoresheet;
+    const round = store.roundNow(room) ?? room.liveGame?.round ?? null;
     const row = (sheet?.rows || []).find((r) => r.n === Number(payload?.cycle));
     const res = playtest.record(room, actor, {
       cycle: payload?.cycle,
@@ -5428,13 +5467,13 @@ io.on('connection', (socket) => {
       // A row only carries an answer once the gate released it, so "has an
       // answer line" IS "the room has finished this cycle".
       released: (sheet?.rows || []).filter((r) => r.answer).reduce((max, r) => Math.max(max, r.n), 0),
-      round: room.modaqState?.round ?? null,
+      round,
       answer: row?.answer
     });
     if (res.error) return ack?.({ error: res.error });
     store.touchRoom(room);
     emitToStaff(room.code, 'playtest_feedback', { cycle: Number(payload?.cycle), name: actor.name });
-    ack?.({ ok: true, mine: playtest.mine(room, ctx.playerId) });
+    ack?.({ ok: true, mine: playtest.mine(room, ctx.playerId, round), round });
   });
 
   // --- typed answers (see answers.js) ------------------------------------

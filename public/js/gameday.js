@@ -125,7 +125,9 @@ function runHtml(m) {
     + `<div class="gd-key"><span>Your team above, opponent below</span><span>${total} tossups</span></div>`;
 }
 
-const mine = (m, p) => p.byTeam === m.teams[m.me];
+// (Teams are matched as the server does: case and punctuation aside.)
+const norm = (s) => String(s ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+const mine = (m, p) => norm(p.byTeam) === norm(m.teams[m.me]);
 const needsUs = (p) => p.status === 'open' && !p.statements.some((s) => s.mine);
 function chipHtml(m) {
   const l = m.protests;
@@ -139,7 +141,7 @@ function chipHtml(m) {
 
 function matchHtml(m) {
   const tossup = m.total && m.current > m.total ? `Overtime, tossup ${m.current}` : `Tossup ${m.current || 1}${m.total ? ` of ${m.total}` : ''}`;
-  return `<div class="gd-top"><span>${[roundName(m.round), esc(roomName(m.room.name))].filter(Boolean).map((x, i) => (i ? x : esc(x))).join(', ')}</span><b>${tossup}</b></div>`
+  return `<div class="gd-top"><span>${[roundName(m.round), roomName(m.room.name)].filter(Boolean).map(esc).join(', ')}</span><b>${tossup}</b></div>`
     + `<div class="gd-main">${scoreHtml(m)}${bandHtml(m)}</div>${chipHtml(m)}`
     + `<div class="gd-mt"><div>${runHtml(m)}</div><div class="gd-act">${m.sheet ? '<button data-a="sheet" data-v="list">Questions</button>' : ''}<button class="primary" data-a="new">Protest</button></div></div>`;
 }
@@ -339,7 +341,15 @@ function setMatch(m) {
   draw();
 }
 
+const NO_ANSWER = new Set(['timeout', 'error', 'server_error']);
+let retry = null;
+function retryJoin(t) {
+  clearTimeout(retry);
+  retry = setTimeout(() => { if (!joined && S.team === t && socket.connected) join(t); }, 3000);
+}
+
 async function join(t, takeover = false) {
+  clearTimeout(retry);
   const r = await ask('table_join', { tournament: code, key, team: t, phoneId, takeover });
   if (r.ok) {
     S.team = r.team;
@@ -354,7 +364,12 @@ async function join(t, takeover = false) {
   }
   if (r.error === 'bad_key') stop('This link doesn’t work. Ask the director for the team phone link.');
   else if (r.error === 'gameday_off') closed();
-  else if (r.error === 'timeout') { /* the reconnect tries again */ }
+  else if (NO_ANSWER.has(r.error)) {
+    // The server didn't answer. The connection may well be up, so nothing else
+    // would ever ask again.
+    if (S.team === t) retryJoin(t);
+    else $('#gd-setup-msg').textContent = 'That didn’t go through. Try again.';
+  }
   else { forget(); await choose(r.error === 'taken' ? `Another phone has ${t}.` : ''); }
   return false;
 }

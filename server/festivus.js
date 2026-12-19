@@ -41,6 +41,8 @@
 // questions, at }.
 // ---------------------------------------------------------------------------
 
+import { csvCell } from './csv.js';
+
 export const KINDS = ['text', 'audio', 'visual'];
 
 /**
@@ -495,10 +497,6 @@ export function dayStats(t, matches, { allRounds = [] } = {}) {
   return { packets: packetList, overall: overallRows, values };
 }
 
-const csvCell = (v) => {
-  const s = String(v ?? '');
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-};
 
 /** The day as one spreadsheet: the standings, then each packet's table. */
 export function statsCsv(stats, name = 'Festivus') {

@@ -23,6 +23,7 @@
 // ---------------------------------------------------------------------------
 import * as store from './store.js';
 import * as protests from './protests.js';
+import { stageRank } from './stats.js';
 
 const MAX_MESSAGES = 30;
 // A match with no update for this long isn't being played any more, whatever
@@ -56,7 +57,8 @@ export function roundOrder(a, b) {
   const na = Number(roundKey(a)), nb = Number(roundKey(b));
   if (Number.isFinite(na) && Number.isFinite(nb)) return na - nb;
   if (Number.isFinite(na) !== Number.isFinite(nb)) return Number.isFinite(na) ? -1 : 1;
-  return String(a).localeCompare(String(b), undefined, { numeric: true });
+  // Named rounds, after the numbered ones: the knockout in the order it is played.
+  return stageRank(a) - stageRank(b) || String(a).localeCompare(String(b), undefined, { numeric: true });
 }
 const gameKey = (round, teams) => `${roundKey(round)}|${teams.map(norm).sort().join('|')}`;
 
@@ -322,11 +324,15 @@ const clock = (v) => {
   return m ? `${m[1].padStart(2, '0')}:${m[2]}` : null;
 };
 export function setTimes(t, times) {
-  const d = data(t), out = {};
-  for (const [r, v] of Object.entries(times || {}).slice(0, 100)) {
+  // Only the rounds sent change (a blank takes the time off). A round is the
+  // same one under another label ("1", "Round 1").
+  const sent = Object.entries(times || {}).slice(0, 100);
+  const keys = new Set(sent.map(([r]) => roundKey(r)));
+  const d = data(t), out = Object.fromEntries(Object.entries(d.times).filter(([r]) => !keys.has(roundKey(r))));
+  for (const [r, v] of sent) {
     const at = clock(v);
     if (!at) continue;
-    const k = String(r).slice(0, 40), had = d.times[k];
+    const k = String(r).slice(0, 40), had = Object.entries(d.times).find(([x]) => roundKey(x) === roundKey(r))?.[1];
     out[k] = had && had.at === at ? had : { at };
   }
   d.times = out;

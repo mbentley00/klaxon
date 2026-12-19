@@ -34,6 +34,9 @@ const YF_VERSION = '4.0.12';
 const MAX_ANSWER_TYPES = 6;
 
 const teamId = (name) => 'Team_' + name;
+// Teams go by their trimmed name everywhere here: a game's "Alpha " is the
+// roster's "Alpha". One with no name at all still played.
+const nameOf = (name) => String(name ?? '').trim() || 'Unnamed team';
 const yfPlayer = { yearString: '', isUG: false, isD2: false };
 
 /**
@@ -48,6 +51,8 @@ export function buildYft(t, stats, roster) {
   const answerValues = [...values].sort((a, b) => b - a).slice(0, MAX_ANSWER_TYPES);
   const answerRef = (v) => ({ $ref: 'AnswerType_' + v });
   const hasBonuses = t.format?.hasBonuses !== false;
+  // As the games' bonuses were (30 in three parts until one says otherwise).
+  const bonus = stats.bonusRules || { parts: 3, perPart: 10, bounceBack: false };
 
   const games = [];
   for (const phase of stats.scoreboard || []) {
@@ -78,15 +83,14 @@ export function buildYft(t, stats, roster) {
   };
   const usedIds = new Set();
   const teamFor = (name) => {
-    const clean = String(name || '').trim();
-    if (!clean) return null;
+    const clean = nameOf(name);
     if (!teams.has(clean)) teams.set(clean, { name: clean, players: new Map() });
     return teams.get(clean);
   };
   for (const reg of roster?.registrations || []) {
     for (const team of reg?.teams || []) {
-      const entry = teamFor(team?.name);
-      if (!entry) continue;
+      if (!String(team?.name ?? '').trim()) continue;   // a blank roster row
+      const entry = teamFor(team.name);
       for (const p of team?.players || []) addPlayer(entry, p?.name);
     }
   }
@@ -111,17 +115,17 @@ export function buildYft(t, stats, roster) {
     const phaseGames = games.filter((x) => x.phase === ph.name);
     // Pools: the phase's divisions, or one pool of everyone who played in it.
     const played = new Set();
-    for (const { game } of phaseGames) for (const side of game.teams) played.add(side.name);
+    for (const { game } of phaseGames) for (const side of game.teams) played.add(nameOf(side.name));
     const groups = (ph.groups || []).filter((gr) => gr.division);
     const pools = (groups.length ? groups.map((gr) => ({ name: gr.division, teams: gr.teams.map((x) => x.name) }))
       : [{ name: i === 0 ? 'Pool A' : `${ph.name} pool`, teams: [...played] }])
-      .map((pool) => ({ ...pool, teams: pool.teams.filter((name) => teams.has(name)) }))
+      .map((pool) => ({ ...pool, teams: [...new Set(pool.teams.map(nameOf))].filter((name) => teams.has(name)) }))
       .filter((pool) => pool.teams.length > 0);
     const rounds = ph.rounds.map((label) => ({
       YfData: { number: roundNumber.get(label) },
       name: String(roundNumber.get(label)),
       packets: [{ name: String(label) }],
-      matches: phaseGames.filter((x) => x.round === label && x.game.teams.every((s) => teams.has(s.name)))
+      matches: phaseGames.filter((x) => x.round === label && x.game.teams.every((s) => teams.has(nameOf(s.name))))
         .map(({ game }) => yftMatch(game, ++matchId))
     }));
     return {
@@ -149,12 +153,13 @@ export function buildYft(t, stats, roster) {
       carryover_phases: [],
       notes: 'Exported from Klaxon',
       match_teams: game.teams.map((side) => {
-        const team = teams.get(side.name);
+        const team = teams.get(nameOf(side.name));
         return {
           YfData: { overTimeBuzzes: [], validation: [] },
-          team: { $ref: teamId(side.name) },
+          team: { $ref: teamId(team.name) },
           forfeit_loss: false,
           points: Math.round(Number(side.total) || 0),
+          ...(hasBonuses && bonus.bounceBack ? { bonus_bounceback_points: Math.round(Number(side.bounceback) || 0) } : {}),
           match_players: (side.players || []).filter((p) => team.players.has(String(p.name).trim())).map((p) => ({
             player: { $ref: team.players.get(String(p.name).trim()) },
             tossups_heard: Math.min(tuh, Math.max(0, Math.round(Number(p.tuh) || 0))),
@@ -174,16 +179,16 @@ export function buildYft(t, stats, roster) {
     minimum_overtime_question_count: 1,
     overtime_includes_bonuses: false,
     lightning_count_per_team: 0,
-    total_divisor: 5
+    total_divisor: hasBonuses && bonus.perPart % 5 ? 1 : 5
   };
   if (hasBonuses) {
     Object.assign(scoring, {
-      bonuses_bounce_back: false,
-      maximum_bonus_score: 30,
-      minimum_parts_per_bonus: 3,
-      maximum_parts_per_bonus: 3,
-      points_per_bonus_part: 10,
-      bonus_divisor: 10
+      bonuses_bounce_back: bonus.bounceBack,
+      maximum_bonus_score: bonus.parts * bonus.perPart,
+      minimum_parts_per_bonus: bonus.parts,
+      maximum_parts_per_bonus: bonus.parts,
+      points_per_bonus_part: bonus.perPart,
+      bonus_divisor: [10, 5].find((n) => bonus.perPart % n === 0) || 1
     });
   }
 

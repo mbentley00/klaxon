@@ -10,9 +10,9 @@
 
 // MODAQ counts a buzz's position in words of the question as written, split on
 // whitespace (see buzzpoints.js); its markup is kept out of the plain text.
-const words = (text) => String(text ?? '').split(/\s+/).filter(Boolean);
+const words = (text) => String(text ?? '').replace(/<[^>]*>/g, '').split(/\s+/).filter(Boolean);
 const plain = (text) => String(text ?? '').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
-const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : null);
+const num = (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
 
 // A bonus part as a packet stores it: MODAQ's parallel arrays, or {question, answer, value}.
 function bonusParts(b) {

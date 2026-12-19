@@ -4,6 +4,12 @@
 import { api, el } from './util.js';
 
 const norm = (s) => String(s ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+// "1", "01" and "Round 1" are the same round (as in server/gameday.js).
+const roundKey = (label) => {
+  const s = String(label ?? '').trim().toLowerCase();
+  const m = /\bround\s*0*(\d+)\b/.exec(s) || /^0*(\d+)$/.exec(s);
+  return m ? m[1] : s;
+};
 const clock = (t) => { const [h, m] = t.split(':').map(Number); return `${(h + 11) % 12 + 1}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`; };
 const ERR = {
   room_in_use: 'Another game is in that room that round. Move it first.',
@@ -23,12 +29,14 @@ export function readSchedule(text, rooms, teams) {
     if (!raw.trim()) return;
     const cells = raw.split(raw.includes('\t') ? '\t' : ',').map((c) => c.trim());
     const bad = (why) => errors.push(`Line ${i + 1}: ${why}`);
-    const [round, roomText, a, b] = cells;
-    if (!rows.length && !errors.length && /^round$/i.test(round)) return;   // a header
+    const [typed, roomText, a, b] = cells;
+    if (!rows.length && !errors.length && /^round$/i.test(typed)) return;   // a header
     if (cells.filter(Boolean).length !== 4) return bad('needs a round, a room and two teams.');
     const room = rooms.find((r) => r.code === roomText.toUpperCase() || norm(r.name) === norm(roomText))
       || rooms.find((r) => norm(r.name) === `room ${norm(roomText)}`);
     if (!room) return bad(`no room called “${roomText}”.`);
+    // One label per round: the first one typed.
+    const round = rows.find((r) => roundKey(r.round) === roundKey(typed))?.round ?? typed;
     const pair = [];
     for (const name of [a, b]) {
       const known = teams.find((t) => norm(t) === norm(name));
@@ -37,7 +45,7 @@ export function readSchedule(text, rooms, teams) {
     }
     if (norm(pair[0]) === norm(pair[1])) return bad('a team can’t play itself.');
     for (const [what, k] of [[room.name, `r:${room.code}`], [pair[0], `t:${norm(pair[0])}`], [pair[1], `t:${norm(pair[1])}`]]) {
-      const key = `${norm(round)}|${k}`;
+      const key = `${roundKey(round)}|${k}`;
       if (used.has(key)) return bad(`${what} already has a game in round ${round} (line ${used.get(key)}).`);
       used.set(key, i + 1);
     }
@@ -151,7 +159,7 @@ export function mountGameday(root, { code, directorToken }) {
     const timeInputs = [];
     const saveTimes = () => send('sched', { times: Object.fromEntries(timeInputs.map((i) => [i.dataset.round, i.value])) }, 'Start times saved.');
     const blocks = labels.map((round) => {
-      const t = data.times[round];
+      const t = Object.entries(data.times).find(([r]) => roundKey(r) === roundKey(round))?.[1];
       const time = el('input', { type: 'time', value: t?.at || '', onchange: saveTimes });
       time.dataset.round = round;
       time.setAttribute('aria-label', `Start time, round ${round}`);

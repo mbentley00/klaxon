@@ -75,6 +75,9 @@ export function roster(members, displayName) {
 // over an evening and people reconnect, and the name is what they and everyone
 // else recognise on the board.
 
+// "ann smith" and "Ann Smith" are one player (as in the roster, above).
+const nameKey = (name) => clean(name, 40).toLowerCase();
+
 export function state(room) {
   if (!room.shootout) room.shootout = { banked: {}, since: Date.now() };
   return room.shootout;
@@ -91,8 +94,9 @@ export function state(room) {
 export function bank(room, scores) {
   const s = state(room);
   for (const [name, points] of Object.entries(scores || {})) {
-    const key = clean(name, 40);
-    if (!key) continue;
+    const typed = clean(name, 40);
+    if (!typed) continue;
+    const key = Object.keys(s.banked).find((k) => nameKey(k) === nameKey(typed)) ?? typed;
     s.banked[key] = (s.banked[key] || 0) + (Number(points) || 0);
   }
   s.bankedAt = Date.now();
@@ -140,35 +144,36 @@ export function bankPacket(room, packetId, scores) {
  */
 export function board(room, current = {}, currentPacket = null, people = [], { thisPacketOnly = false } = {}) {
   const s = state(room);
-  const past = {};
+  // One row per player, whatever the casing: name key -> { name, banked, current }.
+  // The name shown is the latest word on it: the room's, else the game's.
+  const byName = new Map();
+  const row = (name, rename = false) => {
+    const k = nameKey(name);
+    if (!byName.has(k)) byName.set(k, { name: clean(name, 40), banked: 0, current: 0 });
+    else if (rename) byName.get(k).name = clean(name, 40);
+    return byName.get(k);
+  };
+  const playing = Object.keys(current).length > 0;
   let packets = 0;
   // A festivus room's board is the packet being played and nothing else:
   // the day's totals are on the day page, and a room's players change slot to
   // slot, so earlier packets on it would be somebody else's evening.
   for (const [id, scores] of Object.entries(thisPacketOnly ? {} : s.byPacket || {})) {
-    if (id === currentPacket) continue;
+    // The packet on screen counts through its live score. With no live score
+    // (the reader closed the game), what was filed for it stands.
+    if (id === currentPacket && playing) continue;
     packets++;
-    for (const [name, points] of Object.entries(scores)) {
-      past[name] = (past[name] || 0) + (Number(points) || 0);
-    }
+    for (const [name, points] of Object.entries(scores)) row(name).banked += Number(points) || 0;
   }
   // A room that was reading before the score was kept per packet keeps its
   // running total (and its count) as it was.
   for (const [name, points] of Object.entries(thisPacketOnly ? {} : s.banked || {})) {
-    past[name] = (past[name] || 0) + (Number(points) || 0);
+    row(name).banked += Number(points) || 0;
   }
   if (!thisPacketOnly) packets += s.packets || 0;
-  const names = new Set([...Object.keys(past), ...Object.keys(current)]);
-  for (const name of people) {
-    const clean_ = clean(name, 40);
-    if (clean_) names.add(clean_);
-  }
-  const rows = [...names].map((name) => ({
-    name,
-    banked: past[name] || 0,
-    current: Number(current[name]) || 0,
-    total: (past[name] || 0) + (Number(current[name]) || 0)
-  }));
+  for (const [name, points] of Object.entries(current)) row(name, true).current += Number(points) || 0;
+  for (const name of people) if (clean(name, 40)) row(name, true);
+  const rows = [...byName.values()].map((r) => ({ ...r, total: r.banked + r.current }));
   rows.sort((a, b) => b.total - a.total || a.name.localeCompare(b.name));
   return { rows, since: s.since, packets };
 }
@@ -200,17 +205,28 @@ const escapeRe = (v) => String(v).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
  * "not more name" rather than a word boundary.
  */
 export function mentionsIn(text, people) {
-  const body = String(text ?? '');
+  let body = String(text ?? '');
   const found = [];
   const seen = new Set();
-  const byLength = [...people].sort((a, b) => String(b.name).length - String(a.name).length);
-  for (const person of byLength) {
+  // Everyone who goes by a name, together: "@moderator" is all of them.
+  const byName = new Map();
+  for (const person of people) {
     const name = String(person.name ?? '').trim();
-    if (!name || seen.has(person.id)) continue;
-    const re = new RegExp('@' + escapeRe(name) + '(?![\\w-])', 'i');
-    if (re.test(body)) {
-      seen.add(person.id);
-      found.push({ id: person.id, name });
+    if (!name) continue;
+    const key = name.toLowerCase();
+    byName.set(key, [...(byName.get(key) || []), { id: person.id, name }]);
+  }
+  for (const key of [...byName.keys()].sort((a, b) => b.length - a.length)) {
+    // Not after a letter or a dot (an email address isn't a mention), and not
+    // the start of a longer word.
+    const re = new RegExp('(?<![\\p{L}\\p{N}_.+-])@' + escapeRe(key) + '(?![\\p{L}\\p{N}_-])', 'giu');
+    if (!re.test(body)) continue;
+    // Used up: "@Ann Smith" isn't also "@Ann".
+    body = body.replace(re, ' ');
+    for (const p of byName.get(key)) {
+      if (seen.has(p.id)) continue;
+      seen.add(p.id);
+      found.push(p);
     }
   }
   return found;
@@ -446,8 +462,8 @@ function fileSafe(text) {
     .replace(/[\\/:*?"<>|\p{Cc}]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim()
-    .replace(/[. ]+$/, '')
-    .slice(0, 60);
+    .slice(0, 60)
+    .replace(/[. ]+$/, '');
 }
 
 /**
@@ -461,7 +477,9 @@ function fileSafe(text) {
 export function buzzpointsExport({ session, packets, games, code }) {
   const read = session.packets
     .map((p, i) => ({ ...p, round: i + 1, packet: packets[p.id], game: games[p.id] }))
-    .filter((p) => p.packet && p.game);
+    // (A scoresheet game has no buzz positions: as buzz points it would say
+    // every buzz came on the first word.)
+    .filter((p) => p.packet && p.game && p.game._scoresheet !== true);
 
   const files = [];
   const pad = read.length >= 100 ? 3 : 2;

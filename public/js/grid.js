@@ -77,9 +77,16 @@ socket.on('state', (s) => {
 // A short tone when someone takes the buzz (the page has been clicked by then,
 // so the browser lets it play).
 let audio = null;
-function beep() {
+const startAudio = () => { try { audio ||= new AudioContext(); if (audio.state !== 'running') audio.resume().catch(() => {}); } catch { /* no sound, no harm */ } };
+for (const ev of ['pointerdown', 'touchend', 'click', 'keydown']) window.addEventListener(ev, startAudio, { passive: true });
+async function beep() {
   try {
-    audio ||= new AudioContext();
+    if (!audio) return;
+    if (audio.state !== 'running') {
+      const asked = Date.now();
+      await audio.resume();
+      if (audio.state !== 'running' || Date.now() - asked > 1000) return;
+    }
     const o = audio.createOscillator(), g = audio.createGain();
     o.frequency.value = 880; g.gain.setValueAtTime(0.15, audio.currentTime);
     g.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + 0.25);

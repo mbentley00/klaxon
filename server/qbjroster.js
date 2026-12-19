@@ -19,12 +19,15 @@ const NAME_MAX = 60;
 
 const clean = (v) => String(v ?? '').trim().slice(0, NAME_MAX);
 
-function registrationsOf(parsed) {
+// (The file's own objects, not copies: artifacts.js adds players to them.)
+export function registrationsOf(parsed) {
   if (Array.isArray(parsed)) return parsed;
   if (Array.isArray(parsed?.registrations)) return parsed.registrations;
   if (Array.isArray(parsed?.objects)) {
     const tournament = parsed.objects.find((o) => Array.isArray(o?.registrations));
     if (tournament) return tournament.registrations;
+    const loose = parsed.objects.filter((o) => o?.type === 'Registration');
+    if (loose.length) return loose;
   }
   return null;
 }

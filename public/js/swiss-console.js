@@ -54,7 +54,7 @@ export function mountSwiss(root, { code, directorToken }) {
     try {
       await api('POST', `/api/tournaments/${code}/swiss/publish`, {
         directorToken, round: preview.round, bye: preview.bye, notes: preview.notes, seeds: preview.seeds,
-        pairings: preview.pairings.map((p) => ({ room: p.room, teams: p.teams })),
+        pairings: preview.pairings.map((p) => ({ room: p.room, teams: p.teams, tier: p.tier })),
       });
       say(`${preview.label} published. Rooms and players see it now.`);
       preview = null;
@@ -132,11 +132,13 @@ export function mountSwiss(root, { code, directorToken }) {
         const unsaved = (prev?.pairings || []).filter((p) => p.status.state !== 'saved');
         if (!d.nextReady && unsaved.length) {
           box.append(el('p', { className: 'hint', textContent: `Waiting for ${unsaved.length} game${unsaved.length === 1 ? '' : 's'} of ${prev.label}: ${unsaved.map((p) => `${p.roomName} (${p.teams.join(' v ')})`).join(', ')}.` }));
-          const cb = el('input', { type: 'checkbox', checked: force });
-          cb.onchange = () => { force = cb.checked; render(); };
-          box.append(el('label', { className: 'toggle' }, cb, ' Pair now anyway (unsaved games count as not played)'));
+          if (d.canForce !== false) {
+            const cb = el('input', { type: 'checkbox', checked: force });
+            cb.onchange = () => { force = cb.checked; render(); };
+            box.append(el('label', { className: 'toggle' }, cb, ' Pair now anyway (unsaved games count as not played)'));
+          }
         }
-        const go = el('button', { type: 'button', className: 'primary', textContent: `Pair ${nextRound.label}`, disabled: !(d.nextReady || force) || !d.teams, onclick: pair });
+        const go = el('button', { type: 'button', className: 'primary', textContent: `Pair ${nextRound.label}`, disabled: !(d.nextReady || (force && d.canForce !== false)) || !d.teams, onclick: pair });
         box.append(el('div', { className: 'row' }, go));
       } else {
         const teams = (preview.kind === 'playoff' ? d.standings : d.standings.filter((s) => !s.dropped)).map((s) => s.name);

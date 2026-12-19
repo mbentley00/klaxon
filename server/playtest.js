@@ -28,8 +28,10 @@ export const FEEDBACK_TAGS = [
 ];
 const TAG_IDS = new Set(FEEDBACK_TAGS.map((t) => t.id));
 
-const MAX_PER_ROOM = 500;
+const MAX_PER_ROUND = 500;
+const MAX_PER_ROOM = 10000;   // a whole weekend's
 const MAX_TEXT = 1000;
+const roundOf = (round) => (round == null ? '' : String(round).slice(0, 40));
 const clean = (v, cap = MAX_TEXT) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, cap);
 
 /**
@@ -51,7 +53,9 @@ export function record(room, actor, { cycle, tags, text, released, round, answer
 
   const picked = (Array.isArray(tags) ? tags : []).map(String).filter((t) => TAG_IDS.has(t));
   const note = clean(text);
-  const key = (f) => f.playerId === actor.id && f.cycle === n && f.room === room.code;
+  // (The round too: a room reads several, and each has a question 4.)
+  const r = roundOf(round);
+  const key = (f) => f.playerId === actor.id && f.cycle === n && f.room === room.code && roundOf(f.round) === r;
   const existing = room.playtestFeedback.find(key);
 
   // Nothing said at all: withdraw whatever was there.
@@ -68,7 +72,7 @@ export function record(room, actor, { cycle, tags, text, released, round, answer
   };
   entry.name = actor.name;
   entry.team = actor.team || null;
-  entry.round = round == null ? entry.round ?? null : String(round).slice(0, 40);
+  entry.round = r || null;
   // The answer line as the room saw it, so the writer reading this later knows
   // which question it was without matching round and number against a packet.
   if (answer) entry.answer = clean(answer, 300);
@@ -77,23 +81,24 @@ export function record(room, actor, { cycle, tags, text, released, round, answer
   entry.at = Date.now();
 
   if (!existing) {
-    if (room.playtestFeedback.length >= MAX_PER_ROOM) return { error: 'too_many' };
+    if (room.playtestFeedback.length >= MAX_PER_ROOM
+      || room.playtestFeedback.filter((f) => roundOf(f.round) === r).length >= MAX_PER_ROUND) return { error: 'too_many' };
     room.playtestFeedback.push(entry);
   }
   return { ok: true, entry };
 }
 
 /**
- * What one player may see: their own verdicts, keyed by question.
+ * What one player may see: their own verdicts on one round, keyed by question.
  *
  * Only their own, and deliberately. A playtester who can see that three people
  * already said "too hard" is no longer an independent opinion, and the whole
  * value of a playtest room is that its opinions are independent.
  */
-export function mine(room, playerId) {
+export function mine(room, playerId, round = null) {
   const out = {};
   for (const f of room.playtestFeedback || []) {
-    if (f.playerId !== playerId) continue;
+    if (f.playerId !== playerId || roundOf(f.round) !== roundOf(round)) continue;
     out[f.cycle] = { tags: f.tags, text: f.text };
   }
   return out;

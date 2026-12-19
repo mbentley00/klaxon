@@ -383,8 +383,12 @@ ${td(String(p.points), { align: true })}
 ${td('<b>Total</b>')}
 ${td(`<b>${tuh}</b>`, { align: true })}
 ${valueCols.map((v) => td(`<b>${totAc.get(v) || 0}</b>`, { align: true })).join('\n')}
-${td(`<b>${team.total - team.bonusPoints}</b>`, { align: true })}
-</tr>`;
+${td(`<b>${team.players.reduce((n, p) => n + p.points, 0)}</b>`, { align: true })}
+</tr>${team.adjustment ? `
+<tr>
+<td colspan=${valueCols.length + 2}>Protest ruling</td>
+${td(`${team.adjustment > 0 ? '+' : ''}${team.adjustment}`, { align: true })}
+</tr>` : ''}`;
     return `<table   width=35%>
 ${head}
 ${rows}
@@ -609,7 +613,10 @@ ${th('Last update', { align: true, width: '14%' })}
     const rows = games.map((g) => {
       const score = [...g.teams].sort((a, b) => b.total - a.total)
         .map((t) => `${esc(t.name)} ${t.total}`).join(', ');
-      const progress = g.currentQuestion ? `${g.currentQuestion}${g.tuh ? ` of ${g.tuh}` : ''}` : '—';
+      // Of the game's regulation: MODAQ counts every question in the packet as read.
+      const of = g.regulation || g.tuh;
+      const progress = !g.currentQuestion ? '—' : !of ? `${g.currentQuestion}`
+        : g.currentQuestion > of ? `${g.currentQuestion} (overtime)` : `${g.currentQuestion} of ${of}`;
       return `<tr>
 ${td(esc(g.round))}
 ${td(esc(g.roomName || g.room))}

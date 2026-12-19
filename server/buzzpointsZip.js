@@ -1,4 +1,5 @@
 import { massingerPicksCsv } from './massingerRecord.js';
+import { roundNumberOf, sortRoundLabels } from './stats.js';
 
 // --- A tournament's buzz points for quizbowlbuzzpoints.com ------------------
 // The site is built by JemCasey's buzzpoint-migrator, which reads one `data/`
@@ -33,8 +34,8 @@ function fileSafe(text, max = 60) {
     .replace(/\((\d+)\)/g, '$1')
     .replace(/\s+/g, ' ')
     .trim()
-    .replace(/[. ]+$/, '')
-    .slice(0, max);
+    .slice(0, max)
+    .replace(/[. ]+$/, '');   // last: Windows can't have a folder ending in either
 }
 
 const underscored = (text) => fileSafe(text, 40).replace(/[\s_]+/g, '-') || 'x';
@@ -89,6 +90,23 @@ export function gamePacketName(qbj, round, source) {
 }
 
 /**
+ * The rounds for a games-only export: the director's, then any round that has
+ * games but no packet here (a mirror whose packets were never uploaded). Those
+ * keep the number in their name where it's free ({ number }).
+ */
+export function withPacketlessRounds(rounds, matches) {
+  const have = new Set(rounds.map((r) => String(r.round)));
+  const used = new Set(rounds.map((_, i) => i + 1));
+  const extra = new Set(matches.map((m) => String(m?.qbj?._round ?? '')).filter((r) => r && !have.has(r)));
+  return [...rounds, ...sortRoundLabels(extra).map((round) => {
+    let number = Number(roundNumberOf(round));
+    if (!(number > 0) || used.has(number)) { number = 1; while (used.has(number)) number++; }
+    used.add(number);
+    return { round, number, packet: null };
+  })];
+}
+
+/**
  * The export's files, as [{ name, data }] for zip.buildZip.
  * `rounds` is the tournament's rounds in the director's order:
  * [{ round, tiebreaker, packet, source }] (packet = the stored packet JSON, or
@@ -112,7 +130,7 @@ export function tournamentBuzzpointsExport(t, rounds, matches, { gamesOnly = fal
   let packets = 0;
   const picked = [];   // MASSINGER games, for the pick/ban CSV
   rounds.forEach((r, i) => {
-    const number = i + 1;
+    const number = r.number ?? i + 1;
     const roundGames = matches
       .map((m) => m.qbj)
       .filter((q) => q && String(q._round ?? '') === String(r.round) && q._inProgress !== true

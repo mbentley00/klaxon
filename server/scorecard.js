@@ -27,7 +27,7 @@ function computeBuzzToRuling(buzzes, entries) {
     events.push({ at: b.at, order: 0, kind: 'buzz', buzz: b });
   }
   for (const e of entries) {
-    if (e.type === 'withdraw' || e.type === 'next_buzz' || e.type === 'reset_buzzer' || e.type === 'restore_buzzes') {
+    if (e.type === 'withdraw' || e.type === 'next_buzz' || e.type === 'reset_buzzer' || e.type === 'restore_buzzes' || e.type === 'accidental') {
       events.push({ at: e.at, order: 1, kind: e.type, entry: e });
     }
   }
@@ -53,8 +53,13 @@ function computeBuzzToRuling(buzzes, entries) {
     }
 
     const e = ev.entry;
-    if (ev.kind === 'withdraw') {
+    // One buzz taken back with no penalty leaves the queue like a withdrawal,
+    // but can be undone.
+    if (ev.kind === 'withdraw' || ev.kind === 'accidental') {
       const wasHead = pending[0]?.playerId === e.playerId;
+      if (ev.kind === 'accidental' && e.id) {
+        droppedByClear.set(e.id, pending.filter((p) => p.playerId === e.playerId).map((p) => ({ ...p, accidental: false })));
+      }
       pending = pending.filter((p) => p.playerId !== e.playerId);
       if (wasHead && pending[0] && pending[0].floorAt == null) pending[0].floorAt = e.at;
       continue;
@@ -62,7 +67,7 @@ function computeBuzzToRuling(buzzes, entries) {
 
     if (ev.kind === 'next_buzz') {
       const head = pending.shift();
-      if (head) {
+      if (head && !head.accidental) {
         const start = head.floorAt ?? head.at;
         if (e.at >= start) waits.push({ question: head.question ?? e.question ?? null, ms: e.at - start });
       }
@@ -106,7 +111,7 @@ export function roundSummary(room, { since = 0, round = null, errata = [] } = {}
 
   const inRound = (b) => b.at >= from && (round == null || b.round == null || String(b.round) === String(round));
   const buzzes = (room.buzzLog || []).filter(inRound);
-  const entries = log.filter((e) => e.at >= from);
+  const entries = log.filter(inRound);   // (entries from before they carried a round count by time alone)
 
   const waits = computeBuzzToRuling(buzzes, entries);
 
@@ -121,7 +126,7 @@ export function roundSummary(room, { since = 0, round = null, errata = [] } = {}
 
   // Un-undone clears that dropped a waiting buzz without scoring it
   const accidentalClears = entries.filter(
-    (e) => e.type === 'reset_buzzer' && e.judged === false && e.dropped?.length && !e.restored
+    (e) => !e.restored && (e.type === 'accidental' || (e.type === 'reset_buzzer' && e.judged === false && e.dropped?.length))
   ).length;
 
   return {

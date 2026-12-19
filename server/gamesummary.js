@@ -51,16 +51,18 @@ export function summarizeModaq(json) {
   const add = (team, pts) => { if (scores.has(team)) scores.set(team, scores.get(team) + pts); };
   const values = [];
   let heard = 0;
-  for (const c of arr(game.cycles)) {
+  for (const [i, c] of arr(game.cycles).entries()) {
     const buzzes = [c?.correctBuzz, ...arr(c?.wrongBuzzes)].filter(Boolean);
-    if (buzzes.length || c?.bonusAnswer) heard++;
+    // Up to the last tossup anything happened on: the dead ones before it were
+    // heard too (the cycles after it are the rest of the packet, unread).
+    if (buzzes.length || c?.bonusAnswer || arr(c?.thrownOutTossups).length) heard = i + 1;
     for (const b of buzzes) {
       const v = Number(b?.marker?.points) || 0;
       values.push(v);
       add(clip(b?.marker?.player?.teamName), v);
     }
     const bonus = c?.bonusAnswer;
-    for (const part of arr(bonus?.parts)) add(clip(part?.teamName ?? bonus?.receivingTeamName), Number(part?.points) || 0);
+    for (const part of arr(bonus?.parts)) add(clip(part?.teamName || bonus?.receivingTeamName), Number(part?.points) || 0);
   }
   const roster = [...byTeam].slice(0, 12).map(([team, players]) => ({ team, players: players.slice(0, 20) }));
   return {

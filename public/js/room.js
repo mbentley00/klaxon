@@ -916,6 +916,7 @@ function showRoomName(s) {
 function applyState(s) {
   if (!s) return;
   state.snapshot = s;
+  feedbackFor(s.round ?? null);
   $('#room-name').textContent = s.name || '';
   showRoomName(s);
   renderPhase(s);
@@ -2653,11 +2654,19 @@ const PLAYTEST_TAGS = [
 // room state because nobody else's opinion is ever sent to a player: a
 // playtester who can see that three people already said "too hard" is no longer
 // an independent opinion, and independence is the whole value of the room.
+// For one round: question 4 of the next one is another question.
 let myFeedback = {};
+let feedbackRound = null;
+function feedbackFor(round) {
+  if (round === feedbackRound) return;
+  feedbackRound = round;
+  myFeedback = {};
+}
 
 function sendFeedback(cycle, tags, text, onDone) {
   socket.emit('playtest_feedback', { cycle, tags, text }, (res) => {
     if (res?.ok) {
+      feedbackFor(res.round ?? null);
       myFeedback = res.mine || myFeedback;
       onDone?.(null);
     } else {
@@ -4217,13 +4226,28 @@ const massingerSoundOn = () => recall('massingerSound') !== '0';
 const disconnectSoundOn = () => recall('disconnectSound') === '1';
 
 let actx = null;
+// Starts audio, or starts it again: a page in the background has it suspended
+// (on an iPhone, "interrupted"). Starting takes a moment, so this says when it
+// has; the warning follows the context's own state.
 function ensureAudio() {
+  let started = null;
   try {
-    if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
-    if (actx.state === 'suspended') actx.resume();
+    if (!actx || actx.state === 'closed') {
+      actx = new (window.AudioContext || window.webkitAudioContext)();
+      actx.onstatechange = updateSoundWarning;
+    }
+    if (actx.state !== 'running') started = actx.resume();
   } catch { actx = null; }
   updateSoundWarning();
-  return actx;
+  return Promise.resolve(started).catch(() => {}).then(updateSoundWarning);
+}
+// The audio context to play a sound on, once it is running; null when the
+// browser won't (the warning is showing). It may only allow it at the next tap,
+// and a buzz from back then mustn't sound now.
+async function audioToPlay() {
+  const asked = Date.now();
+  if (actx?.state !== 'running') await ensureAudio();
+  return actx?.state === 'running' && Date.now() - asked < 1000 ? actx : null;
 }
 
 function note(ctx, dest, t, type, freq, dur, peak) {
@@ -4243,10 +4267,10 @@ function playBuzz() { playSound(soundName(), volume()); }
 
 // Distinct descending two-tone "uh-oh" so the reader hears a *drop* as different
 // from a buzz. Honors mute and master volume just like the buzz sound.
-function playDisconnect() {
+async function playDisconnect() {
   if (isMuted()) return;
-  const ctx = ensureAudio();
-  if (!ctx || ctx.state !== 'running') return;
+  const ctx = await audioToPlay();
+  if (!ctx) return;
   const t = ctx.currentTime;
   const master = ctx.createGain();
   master.gain.value = volume();
@@ -4257,10 +4281,10 @@ function playDisconnect() {
 
 // Insistent rising triple-beep, repeated: a reader who tuned out the buzz sound
 // should still register THIS one. Honors mute and master volume.
-function playStuckAlert() {
+async function playStuckAlert() {
   if (isMuted()) return;
-  const ctx = ensureAudio();
-  if (!ctx || ctx.state !== 'running') return;
+  const ctx = await audioToPlay();
+  if (!ctx) return;
   const t = ctx.currentTime;
   const master = ctx.createGain();
   master.gain.value = volume();
@@ -4287,10 +4311,10 @@ function massingerMallet(ctx, dest, t, freq, dur, peak) {
   o.start(t); o2.start(t); o.stop(t + dur + 0.05); o2.stop(t + dur + 0.05);
 }
 
-function playMassingerPick(type) {
+async function playMassingerPick(type) {
   if (isMuted() || !massingerSoundOn()) return;
-  const ctx = ensureAudio();
-  if (!ctx || ctx.state !== 'running') return;
+  const ctx = await audioToPlay();
+  if (!ctx) return;
   const t = ctx.currentTime;
   const master = ctx.createGain();
   master.gain.value = volume();
@@ -4304,10 +4328,10 @@ function playMassingerPick(type) {
 }
 
 // Last five seconds of the pick clock, for the team that's on it: a gentle tick.
-function playMassingerTick(secondsLeft) {
+async function playMassingerTick(secondsLeft) {
   if (isMuted() || !massingerSoundOn()) return;
-  const ctx = ensureAudio();
-  if (!ctx || ctx.state !== 'running') return;
+  const ctx = await audioToPlay();
+  if (!ctx) return;
   const master = ctx.createGain();
   master.gain.value = volume();
   master.connect(ctx.destination);
@@ -4360,10 +4384,10 @@ function announceBuzz(s) {
 }
 
 // `force` lets the Test/preview buttons play even while muted.
-function playSound(name, vol, force = false) {
+async function playSound(name, vol, force = false) {
   if (isMuted() && !force) return;
-  const ctx = ensureAudio();
-  if (!ctx || ctx.state !== 'running') return;     // blocked -> warning already shown
+  const ctx = await audioToPlay();
+  if (!ctx) return;     // blocked -> warning already shown
   const t = ctx.currentTime;
   const master = ctx.createGain();
   master.gain.value = vol;
@@ -4474,8 +4498,13 @@ function updateSoundWarning() {
   if (!warn) return;
   warn.classList.toggle('hidden', !!(actx && actx.state === 'running'));
 }
-window.addEventListener('pointerdown', ensureAudio, { once: true });
-window.addEventListener('keydown', ensureAudio, { once: true });
+// Every tap and key, not just the first: a phone that went to sleep or took a
+// call stops the sound, and needs another gesture to start it. (touchend and
+// click too: iOS doesn't count a pointerdown as one.)
+for (const ev of ['pointerdown', 'touchend', 'click', 'keydown']) {
+  window.addEventListener(ev, () => { if (actx?.state !== 'running') ensureAudio(); }, { passive: true });
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && actx) ensureAudio(); });
 // Notification permission must be asked for from a user gesture (Safari
 // requires it); askNotifyPermission() only ever prompts once.
 const maybeAskNotify = () => { if (isStaffRole(state.role)) askNotifyPermission(); };

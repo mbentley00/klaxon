@@ -35,12 +35,29 @@ export function questionHash(...parts) {
   return fnv(0x811c9dc5) + fnv(0x9e3779b9);
 }
 
-const tossupHash = (t) => questionHash(t?.question, t?.answer);
-const bonusHash = (b) => questionHash(
-  b?.leadin,
-  ...(b?.parts || []).map((p) => p?.question),
-  ...(b?.parts || []).map((p) => p?.answer)
-);
+// MODAQ decodes a packet's HTML entities before it hashes the text (these are
+// the ones packets contain), and reads a YAPP2 packet's `anchored` text when it
+// has one. So a stored question has more than one hash it may be known by.
+const NAMED = { quot: '"', apos: "'", lt: '<', gt: '>', nbsp: ' ', ldquo: '“', rdquo: '”',
+  lsquo: '‘', rsquo: '’', ndash: '–', mdash: '—', hellip: '…', amp: '&' };
+const codePoint = (n, whole) => (n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : whole);
+const decode = (s) => String(s ?? '').replace(/&(?:#(\d+)|#x([0-9a-f]+)|(\w+));/gi, (whole, dec, hex, name) =>
+  (dec ? codePoint(Number(dec), whole) : hex ? codePoint(parseInt(hex, 16), whole) : NAMED[name] ?? whole));
+const hashesOf = (variants) => [...new Set(variants.flatMap((fields) => [questionHash(...fields), questionHash(...fields.map(decode))]))].filter(Boolean);
+
+const tossupHashes = (t) => hashesOf([[t?.question, t?.answer],
+  [t?.anchored?.question ?? t?.question, t?.anchored?.answer ?? t?.answer]]);
+// A bonus's parts as a stored packet has them (`parts` and `answers`, two lists
+// of text), or as MODAQ holds them ([{ question, answer }]).
+function bonusFields(b, from = b) {
+  const parts = Array.isArray(from?.parts) ? from.parts : [];
+  const answers = Array.isArray(from?.answers) ? from.answers : [];
+  const objects = parts.some((p) => p && typeof p === 'object');
+  return [from?.leadin ?? b?.leadin, ...parts.map((p) => (objects ? p?.question : p)),
+    ...parts.map((p, i) => (objects ? p?.answer : answers[i]))];
+}
+const bonusHashes = (b) => hashesOf([bonusFields(b),
+  ...(b?.anchored?.parts?.length ? [bonusFields(b, { answers: b.answers, ...b.anchored })] : [])]);
 
 /**
  * The 0-based packet indexes a finished pick/ban removed: in each subcategory,
@@ -72,14 +89,14 @@ function numberMap(total, removed, withBanned) {
 // Put one question reference (a tossup_question or a bonus's question) at its
 // number in the full packet. Hash first: if the text as read is in the packet
 // exactly once, that's where it is. Otherwise the board's mapping.
-function place(ref, list, hashOf, hashIndex, mapNumber, report) {
+function place(ref, list, hashes, hashIndex, mapNumber, report) {
   if (!ref || typeof ref !== 'object' || !Number.isFinite(Number(ref.question_number))) return ref;
   const read = Number(ref.question_number);
   let number = mapNumber ? mapNumber(read) : read;
   const hash = typeof ref.question_hash === 'string' ? ref.question_hash : '';
   if (hash && Array.isArray(list)) {
     const atNumber = list[number - 1];
-    if (!atNumber || hashOf(atNumber) !== hash) {
+    if (!atNumber || !hashes(atNumber).includes(hash)) {
       const found = hashIndex().get(hash);
       if (found != null) number = found + 1;
       // The text as read isn't in the packet at all: edited since (errata), or
@@ -109,33 +126,31 @@ export function toPacketNumbers(qbj, packet, board) {
 
   // Hash -> index, for hashes that occur once (a duplicated question can't say
   // which copy was read).
-  const indexOf = (list, hashOf) => {
+  const indexOf = (list, hashes) => {
     let cache = null;
     return () => {
       if (cache) return cache;
       const seen = new Map();
       list.forEach((q, i) => {
-        const h = hashOf(q);
-        if (!h) return;
-        seen.set(h, seen.has(h) ? null : i);
+        for (const h of hashes(q)) seen.set(h, seen.has(h) ? null : i);
       });
       cache = new Map([...seen].filter(([, i]) => i != null));
       return cache;
     };
   };
-  const tossupIndex = indexOf(tossups, tossupHash);
-  const bonusIndex = indexOf(bonuses, bonusHash);
+  const tossupIndex = indexOf(tossups, tossupHashes);
+  const bonusIndex = indexOf(bonuses, bonusHashes);
 
   const before = report.moved;
   const match_questions = qbj.match_questions.map((q) => {
     if (!q || typeof q !== 'object') return q;
     const out = { ...q };
-    if (q.tossup_question) out.tossup_question = place(q.tossup_question, tossups, tossupHash, tossupIndex, tossupMap, report);
+    if (q.tossup_question) out.tossup_question = place(q.tossup_question, tossups, tossupHashes, tossupIndex, tossupMap, report);
     if (q.replacement_tossup_question) {
-      out.replacement_tossup_question = place(q.replacement_tossup_question, tossups, tossupHash, tossupIndex, tossupMap, report);
+      out.replacement_tossup_question = place(q.replacement_tossup_question, tossups, tossupHashes, tossupIndex, tossupMap, report);
     }
-    if (q.bonus?.question) {
-      out.bonus = { ...q.bonus, question: place(q.bonus.question, bonuses, bonusHash, bonusIndex, bonusMap, report) };
+    for (const k of ['bonus', 'replacement_bonus']) {
+      if (q[k]?.question) out[k] = { ...q[k], question: place(q[k].question, bonuses, bonusHashes, bonusIndex, bonusMap, report) };
     }
     return out;
   });

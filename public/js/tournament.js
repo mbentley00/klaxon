@@ -1,4 +1,4 @@
-import { api, remember, recall, readFileText, $, el } from './util.js';
+import { api, remember, recall, readFileText, readPacketFile, failedFiles, byFileName, $, el } from './util.js';
 import { parseSpreadsheet, teamsFromRoster, mergeTeams, checkTeams, toStoredRoster, toYellowFruitQbj } from './roster-parse.js';
 import { renderApiAccess } from './api-access.js';
 import { mountSwiss } from './swiss-console.js';
@@ -818,6 +818,11 @@ async function refreshLive() {
 const mmsg = $('#modaq-msg');
 const msay = (t, ok = true) => { mmsg.textContent = t; mmsg.className = 'msg ' + (ok ? 'good' : 'bad'); };
 const qt = (s) => encodeURIComponent(s);
+// Something to say from the page that made this tournament (files it couldn't upload).
+try {
+  const note = sessionStorage.getItem(`kx_created:${code}`);
+  if (note) { sessionStorage.removeItem(`kx_created:${code}`); msay(note, false); }
+} catch { /* storage off */ }
 
 function initModaq() {
   const panels = ['#packets-panel', '#results-panel', '#accounts-panel'].map((s) => $(s)).filter(Boolean);
@@ -870,7 +875,7 @@ function initModaq() {
     // named after the file: the number after "Round" or "Packet" in the file
     // name, its only number, or else the next number free. A file named like a
     // round that's already here keeps that round; tiebreakers keep their name.
-    files.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+    files.sort(byFileName);
     const taken = new Set(have.keys());
     const rounds = files.map((f) => {
       const base = f.name.replace(/\.[^.]+$/, '');
@@ -890,10 +895,10 @@ function initModaq() {
         + (played.length ? `\n\nGames already played on ${played.map((x) => `"${x.round}"`).join(', ')} keep their scores.` : ''))) return;
     }
     let ok = 0;
+    const failed = [];
     for (const [fi, file] of files.entries()) {
       try {
-        const packet = JSON.parse(await file.text());
-        if (!Array.isArray(packet.tossups)) throw new Error('no tossups');
+        const packet = await readPacketFile(file);
         const round = rounds[fi];
         // Only a ticked box changes the setting: a corrected file for an
         // existing tiebreaker round mustn't turn it back into a playing round.
@@ -901,10 +906,10 @@ function initModaq() {
         // `packets`), which is what buzzpoint importers match on.
         await api('POST', `/api/tournaments/${code}/packets`, { directorToken, round, packet, source: file.name, ...(tiebreaker ? { tiebreaker } : {}) });
         ok++;
-      } catch { /* skip bad file */ }
+      } catch (e) { failed.push({ name: file.name, why: e.message }); }
     }
     const kind = tiebreaker ? ' tiebreaker' : '';
-    msay(ok ? `Uploaded ${ok}${kind} round${ok > 1 ? 's' : ''}.${packetsOpen ? '' : ' They start hidden.'}` : 'No valid packets found.', ok > 0);
+    msay(ok ? `Uploaded ${ok}${kind} round${ok > 1 ? 's' : ''}.${packetsOpen ? '' : ' They start hidden.'}${failedFiles(failed)}` : `Nothing uploaded.${failedFiles(failed)}`, failed.length === 0);
     $('#packet-files').value = '';
     $('#packet-tiebreaker').checked = false;
     refreshPackets();
@@ -915,8 +920,8 @@ function initModaq() {
     if (!text) return msay('Choose a .yft file first.', false);
     try {
       const yft = JSON.parse(text);
-      const { updated, added } = await api('POST', `/api/tournaments/${code}/yf-import`, { directorToken, yft });
-      msay(`YellowFruit import: ${updated} game${updated === 1 ? '' : 's'} updated, ${added} added.`);
+      const { updated, added, unchanged = 0 } = await api('POST', `/api/tournaments/${code}/yf-import`, { directorToken, yft });
+      msay(`YellowFruit import: ${updated} game${updated === 1 ? '' : 's'} updated, ${added} added${unchanged ? `, ${unchanged} already the same` : ''}.`);
       $('#yf-file').value = '';
       refreshExports();
       refreshProtests();

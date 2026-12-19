@@ -2045,7 +2045,7 @@ function logBuzzAttempt(room, member, { clampedTime, arrival, accepted, reason }
     name: displayName(member),
     team: effectiveTeam(member) || null,
     modaqPlayer: member.rosterPlayer || null,
-    round: room.modaqState?.round ?? room.sheet?.round ?? null,
+    round: roundNow(room),
     question: room.scoresheet?.current ?? null,
     accepted,
     reason: reason || null
@@ -2357,9 +2357,13 @@ export function raiseStuckAlert(room, playerId) {
 // scored — so it keeps the evening.
 const LOG_CAP = 4000;
 
+// The round the room is reading, as its game and its logs name it.
+export const roundNow = (room) => room.modaqState?.round ?? room.sheet?.round ?? null;
+
 function pushLog(room, entry) {
   if (!room.log) room.log = [];
-  room.log.push({ ...entry, at: Date.now() });
+  const round = roundNow(room);
+  room.log.push({ ...(round != null ? { round } : {}), ...entry, at: Date.now() });
   if (room.log.length > LOG_CAP) room.log.splice(0, room.log.length - LOG_CAP);
 }
 
@@ -2564,6 +2568,8 @@ export function publicState(room) {
     // A playtest room shows answer lines once a cycle is over and asks the
     // room what it thought (see playtest.js).
     playtest: playtestOn(room),
+    // Which round it is reading: a player's feedback is kept round by round.
+    round: roundNow(room) ?? room.liveGame?.round ?? null,
     // Why this room exists, when it exists to settle a protest.
     replay: room.replay || null,
     // A shootout's leaderboard across every packet of the session, and its
@@ -3356,13 +3362,21 @@ export function setScoresheet(room, match, currentQuestion, hasBonuses = true, p
   // Which packet the sheet belongs to. A shootout reads several, and the score
   // on screen has to be filed under the one it was scored on — not under
   // whichever the room has moved to since.
-  room.scoresheetPacket = packetId;
   if (match == null) {
+    // The reader closed the game: file its score first, or the sheet goes and
+    // the packet's points with it. (Only a game something happened in: opening
+    // a packet again and closing it mustn't replace its score with nothing.)
+    if (room.settings.shootout && room.shootoutSession && room.scoresheetPacket
+      && (room.scoresheet?.rows || []).some((r) => r.buzzes?.length || r.bonus)) {
+      shootout.bankPacket(room, room.scoresheetPacket, shootout.currentScores(room.scoresheet));
+    }
+    room.scoresheetPacket = packetId;
     room.scoresheet = null;
     room.catGate = null;
     persistRooms(room);
     return { ok: true };
   }
+  room.scoresheetPacket = packetId;
   // The reader's page sends the WHOLE packet's categories; the gate decides how
   // far down them the room may see, and only when the director asked for them.
   const cats = scoresheetCategoriesOn(room) && Array.isArray(categories)
@@ -3653,6 +3667,14 @@ export function massingerResetSubcat(room, label) {
   if (sc.protectedBy == null && sc.banned === 0) return { error: 'nothing_to_reset' };
   sc.protectedBy = null;
   sc.banned = 0;
+  // The pick due is schedule[actions.length], so the picks this frees go right
+  // after the ones that stand: the team whose ban it was bans again, and nobody
+  // gains or loses one.
+  if (Array.isArray(m.schedule)) {
+    const stands = (_, i) => m.actions[i]?.label !== label;
+    const made = m.schedule.slice(0, m.actions.length);
+    m.schedule = [...made.filter(stands), ...made.filter((s, i) => !stands(s, i)), ...m.schedule.slice(m.actions.length)];
+  }
   m.actions = m.actions.filter((a) => a.label !== label);
   // Reopening a row can put the count back above target, so re-decide status.
   m.status = 'active';

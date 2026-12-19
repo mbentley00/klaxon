@@ -46,6 +46,19 @@ export function readFileText(input) {
   });
 }
 
+// What went wrong with files that weren't uploaded, for the message:
+// [{ name, why }] -> " 2 files not uploaded: a.json (no tossups), ..."
+export const failedFiles = (failed) => (failed.length
+  ? ` ${failed.length} file${failed.length === 1 ? '' : 's'} not uploaded: ${failed.map((f) => `${f.name} (${f.why})`).join(', ')}.` : '');
+// A packet file, parsed, or an error that says what's wrong with it.
+export async function readPacketFile(file) {
+  let packet;
+  try { packet = JSON.parse(await file.text()); } catch { throw new Error('not JSON'); }
+  if (!Array.isArray(packet?.tossups)) throw new Error('no tossups');
+  return packet;
+}
+export const byFileName = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+
 export const $ = (sel, root = document) => root.querySelector(sel);
 export const el = (tag, props = {}, ...kids) => {
   const node = Object.assign(document.createElement(tag), props);
