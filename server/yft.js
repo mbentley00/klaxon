@@ -68,7 +68,10 @@ export function buildYft(t, stats, roster) {
     if (n > 0) lengths.set(n, (lengths.get(n) || 0) + 1);
   }
   const usual = [...lengths].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0]?.[0] ?? 20;
-  const regulation = Math.min(100, Math.max(1, usual));
+  // A longer regulation some games were set to (tossups per game, changed
+  // during the event) raises it: those extra tossups aren't overtime.
+  const longest = Math.max(usual, ...games.map(({ game }) => Math.min(Number(game.regulation) || 0, Number(game.tuh) || 0)));
+  const regulation = Math.min(100, Math.max(1, longest));
 
   // --- teams: the roster's, then anyone who played without being on it. A
   // player who subbed in is added to their team.

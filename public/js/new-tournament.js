@@ -117,7 +117,12 @@ for (const r of document.querySelectorAll('input[name=so-withdraw]')) r.addEvent
 showMargin();
 
 const massingerBox = $('#fmt-massinger');
-const showMassingerOptions = () => $('#massinger-options').classList.toggle('hidden', !massingerBox.checked);
+const showMassingerOptions = () => {
+  $('#massinger-options').classList.toggle('hidden', !massingerBox.checked);
+  // Pick/ban cuts the packet to 20, whatever the setting says.
+  $('#fmt-tossups').disabled = massingerBox.checked;
+  $('#fmt-tossups-note').classList.toggle('hidden', !massingerBox.checked);
+};
 massingerBox.addEventListener('change', showMassingerOptions);
 showMassingerOptions();
 
@@ -188,7 +193,7 @@ let gamesPlayed = 0;
 let loadedScoring = '';
 const scoringNow = () => kind() === 'shootout'
   ? `${$('#so-scheme').value}|${$('#so-bonuses').checked}`
-  : `${$('#fmt-scheme').value}|${$('#fmt-bonuses').checked}`;
+  : `${$('#fmt-scheme').value}|${$('#fmt-bonuses').checked}|${$('#fmt-tossups').value}`;
 
 async function directorTokenFor(code) {
   const kept = recall('directorToken:' + code);
@@ -257,6 +262,7 @@ async function startEditing() {
     showMargin();
   } else {
     $('#fmt-scheme').value = f.tossupScheme || '15/10/-5';
+    $('#fmt-tossups').value = f.tossupsPerGame ?? 20;
     $('#fmt-bonuses').checked = f.hasBonuses !== false;
     $('#fmt-player-scoresheet').checked = t.playerScoresheet !== false;
     $('#fmt-scoresheet-categories').checked = t.scoresheetCategories === true;
@@ -361,6 +367,7 @@ function teamSettings() {
     format: {
       hasBonuses: $('#fmt-bonuses').checked,
       tossupScheme: $('#fmt-scheme').value,
+      tossupsPerGame: Number($('#fmt-tossups').value) || 20,
       massinger: $('#fmt-massinger').checked,
       massingerTimerSec: Number($('#fmt-massinger-timer').value),
       massingerControl: $('#fmt-massinger-control').value,

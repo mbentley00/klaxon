@@ -108,6 +108,9 @@
         <option value="20/10/0">20 / 10 / 0 &nbsp;(20 power, get, no negs)</option>
         <option value="10/-5">10 / −5 &nbsp;(no powers)</option>
       </select>
+      <label class="select-label" for="fmt-tossups">Tossups per game <span class="hint">Any more in the packet are for ties.</span></label>
+      <input type="number" id="fmt-tossups" value="20" min="1" max="100" style="width:5em" />
+      <p id="fmt-tossups-note" class="hint hidden">MASSINGER games are always 20.</p>
       <label class="toggle"><input type="checkbox" id="fmt-bonuses" checked /> Bonuses</label>
       <p id="fmt-bonuses-note" class="hint hidden"></p>
       <label class="toggle"><input type="checkbox" id="fmt-player-scoresheet" checked /> Live scoresheet for players</label>

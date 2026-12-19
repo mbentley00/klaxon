@@ -497,6 +497,9 @@ function normalizeFormat(f = {}) {
     notes: String(f.notes ?? '').replace(/\r\n?/g, '\n').replace(/[ \t]+$/gm, '').trim().slice(0, 2000),
     hasBonuses: f.hasBonuses !== false, // default: bonuses on
     tossupScheme: TOSSUP_SCHEMES.includes(f.tossupScheme) ? f.tossupScheme : '15/10/-5',
+    // Tossups in regulation (team games; a shootout reads its whole packet).
+    // A pick/ban game is always cut to 20, the rest kept for a tie.
+    tossupsPerGame: f.massinger === true ? 20 : Math.round(clampNum(f.tossupsPerGame, 1, 100, 20)),
     // MASSINGER pick/ban: before each game, teams alternate protecting and
     // banning subcategories until `massingerTarget` tossups remain.
     massinger: f.massinger === true,

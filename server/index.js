@@ -2255,7 +2255,7 @@ app.get('/api/rooms/:code/sheet-setup', ah(async (req, res) => {
     room: { code: room.code, name: room.name, tournamentCode: room.tournamentCode || null },
     tournament: t ? { code: t.code, name: t.name } : null,
     format: { tossupScheme: t?.format?.tossupScheme || '15/10/-5', hasBonuses: t ? t.format?.hasBonuses !== false : true },
-    regulation: 20,
+    regulation: t?.format?.tossupsPerGame || 20,
     rounds: roundList,
     anyRound: rounds === ALL_ROUNDS,
     teams: teams.map((x) => ({ name: x.name, players: [...x.players] })),
@@ -3846,14 +3846,14 @@ function countBuzzes(match) {
 // A correction room's game goes back over the tournament game it came from,
 // as a finished game, a second after the director stops changing it.
 const correctionTimers = new Map();
-function saveCorrection(room, qbj) {
+function saveCorrection(room, qbj, regulation) {
   clearTimeout(correctionTimers.get(room.code));
   correctionTimers.set(room.code, setTimeout(async () => {
     correctionTimers.delete(room.code);
     const c = room.correctionOf;
     try {
       await artifacts.saveExport({ kind: 't', code: c.tournament }, {
-        room: c.room, round: c.round, qbj: { ...qbj, _correctedAt: Date.now() }, inProgress: false, at: Date.now()
+        room: c.room, round: c.round, qbj: { ...qbj, _correctedAt: Date.now() }, inProgress: false, regulation, at: Date.now()
       });
     } catch (e) { console.error('correction write-back failed:', e); }
   }, 1000));
@@ -4922,7 +4922,7 @@ io.on('connection', (socket) => {
           room.gameLatestChange = changedAt;
         }
         try { trackArchive(room, payload.qbj ?? null, ctx.accountId || null); } catch (e) { console.error('game archive failed:', e); }
-        if (room.correctionOf && payload.qbj) saveCorrection(room, payload.qbj);
+        if (room.correctionOf && payload.qbj) saveCorrection(room, payload.qbj, Number(payload.regulation));
         // The packet's categories, answers and questions don't change during a
         // game, so a reader sends them once and then `lists: 'same'`. A server
         // that doesn't have them (a restart) says so, and they come again.
