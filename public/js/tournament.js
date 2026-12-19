@@ -46,7 +46,7 @@ const say = (t, ok = true) => { msg.textContent = t; msg.className = 'msg ' + (o
 // The console is organized into tabs (sections carry data-tab). Selection is
 // mirrored into the hash so a refresh stays on the same tab. Tab switching
 // uses style.display so the .hidden class (director gating) still wins.
-const TAB_NAMES = ['rooms', 'schedule', 'gameday', 'day', 'packets', 'results', 'stats', 'settings'];
+const TAB_NAMES = ['rooms', 'schedule', 'gameday', 'day', 'packets', 'results', 'structure', 'settings'];
 function initTabs() {
   const bar = $('#tabbar');
   const show = (name) => {
@@ -60,8 +60,11 @@ function initTabs() {
     const b = e.target.closest('.tab');
     if (b) show(b.dataset.tab);
   });
-  const initial = (location.hash || '').slice(1);
-  show(TAB_NAMES.includes(initial) ? initial : 'rooms');
+  // (#stats: an old bookmark, from when the stats had a tab of their own.)
+  const initial = (location.hash || '').slice(1).replace(/^stats$/, 'results');
+  // The structure is the director's to set: nobody else has anything to see there.
+  if (!directorToken) $('#tab-structure').classList.add('hidden');
+  show(!directorToken && initial === 'structure' ? 'results' : TAB_NAMES.includes(initial) ? initial : 'rooms');
 }
 initTabs();
 
@@ -103,6 +106,8 @@ async function init() {
     if (t.format?.kind === 'shootout') {
       const tab = document.querySelector('.tab[data-tab="packets"]');
       if (tab) tab.textContent = 'Packets';
+      // Its stats are the room's leaderboard.
+      document.querySelector('.tab[data-tab="results"]').textContent = 'Game Data & Protests';
       const head = document.querySelector('#packets-panel h3');
       if (head) head.textContent = 'Packets';
       // A shootout starts with its room and rarely needs another: the room
@@ -912,7 +917,8 @@ function initModaq() {
     msay(ok ? `Uploaded ${ok}${kind} round${ok > 1 ? 's' : ''}.${packetsOpen ? '' : ' They start hidden.'}${failedFiles(failed)}` : `Nothing uploaded.${failedFiles(failed)}`, failed.length === 0);
     $('#packet-files').value = '';
     $('#packet-tiebreaker').checked = false;
-    refreshPackets();
+    const note = powerNote(await refreshPackets(), rounds);
+    if (note) msay(mmsg.textContent + note, false);
   };
 
   $('#yf-import').onclick = async () => {
@@ -1239,10 +1245,23 @@ async function refreshPackets() {
       if (p.tiebreaker && p.tossups !== 1) controls.append(splitButton(p));
       controls.append(renameButton(p, i + 1), replaceButton(p, i + 1), deleteButton(p, i + 1));
       li.append(controls);
+      if (p.powerIssues) {
+        li.append(el('div', { className: 'ms-check warn' },
+          el('div', { className: 'ms-check-head' }, '⚠ Check the powers'),
+          el('ul', { className: 'ms-check-issues' }, ...p.powerIssues.map((text) => el('li', {}, text)))));
+      }
       if (p.massinger) li.append(massingerCheckRow(p.massinger));
       ul.append(li);
     });
+    return packets;
   } catch { /* ignore */ }
+}
+
+// After an upload: which of these rounds have tossups with no powers (the
+// rows say it too, but the list can be long).
+function powerNote(packets, rounds) {
+  const odd = (packets || []).map((p, i) => ({ ...p, number: i + 1 })).filter((p) => p.powerIssues && rounds.includes(p.round));
+  return odd.length ? ' Check the powers: ' + odd.map((p) => `Round ${p.number}: ${p.powerIssues.join(' ')}`).join(' ') : '';
 }
 
 // MASSINGER: under each playing round, whether it gets a pick/ban and anything
@@ -1400,7 +1419,8 @@ function replaceButton(p, number) {
     try {
       await api('PUT', `/api/tournaments/${code}/packets/${qt(p.round)}`, { directorToken, packet, source: file.name });
       msay(`Replaced the Round ${number} packet with "${file.name}".`);
-      refreshPackets();
+      const note = powerNote(await refreshPackets(), [p.round]);
+      if (note) msay(mmsg.textContent + note, false);
       refreshTiebreakers();
     } catch (e) {
       msay('Could not replace: ' + e.message, false);

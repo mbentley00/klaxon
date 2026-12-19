@@ -24,12 +24,8 @@
 //     anything past it is recorded as overtime.
 // ---------------------------------------------------------------------------
 
-const TOSSUP_VALUES = {
-  '15/10/-5': [15, 10, -5],
-  '20/15/10/-5': [20, 15, 10, -5],
-  '20/10/0': [20, 10, 0],
-  '10/-5': [10, -5]
-};
+import { schemeValues } from '../public/js/scoring.js';
+
 const YF_VERSION = '4.0.12';
 const MAX_ANSWER_TYPES = 6;
 
@@ -46,7 +42,7 @@ const yfPlayer = { yearString: '', isUG: false, isD2: false };
  */
 export function buildYft(t, stats, roster) {
   // --- scoring: the tournament's scheme, plus any value a game actually used.
-  const values = new Set(TOSSUP_VALUES[t.format?.tossupScheme] || TOSSUP_VALUES['15/10/-5']);
+  const values = new Set(schemeValues(t.format?.tossupScheme));
   for (const v of stats.answerValues || []) if (Number.isInteger(v) && v >= -1000 && v <= 1000) values.add(v);
   const answerValues = [...values].sort((a, b) => b - a).slice(0, MAX_ANSWER_TYPES);
   const answerRef = (v) => ({ $ref: 'AnswerType_' + v });
@@ -179,14 +175,14 @@ export function buildYft(t, stats, roster) {
     answer_types: answerValues.map((v) => ({ id: 'AnswerType_' + v, value: v })),
     maximum_regulation_tossup_count: regulation,
     maximum_players_per_team: Math.min(30, Math.max(4, ...[...teams.values()].map((x) => x.players.size))),
-    minimum_overtime_question_count: 1,
-    overtime_includes_bonuses: false,
+    minimum_overtime_question_count: t.format?.overtimeTossups || 1,
+    overtime_includes_bonuses: hasBonuses && t.format?.overtimeBonuses === true,
     lightning_count_per_team: 0,
-    total_divisor: hasBonuses && bonus.perPart % 5 ? 1 : 5
+    total_divisor: (hasBonuses && bonus.perPart % 5) || answerValues.some((v) => v % 5) ? 1 : 5
   };
   if (hasBonuses) {
     Object.assign(scoring, {
-      bonuses_bounce_back: bonus.bounceBack,
+      bonuses_bounce_back: bonus.bounceBack || t.format?.bouncebacks === true,
       maximum_bonus_score: bonus.parts * bonus.perPart,
       minimum_parts_per_bonus: bonus.parts,
       maximum_parts_per_bonus: bonus.parts,

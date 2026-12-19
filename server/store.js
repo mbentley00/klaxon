@@ -5,6 +5,7 @@ import { DEFAULTS } from './config.js';
 import { DATA_DIR } from './artifacts.js';
 import { roomCode, secretToken, uuid } from './ids.js';
 import * as protests from './protests.js';
+import { DEFAULT_SCHEME, normalizeScheme } from '../public/js/scoring.js';
 import * as answers from './answers.js';
 import * as playtest from './playtest.js';
 import * as shootout from './shootout.js';
@@ -479,9 +480,6 @@ export function updateTournament(t, { name, date, listed, requireReaderAccounts,
   return t;
 }
 
-// The four supported tossup point schemes.
-export const TOSSUP_SCHEMES = ['15/10/-5', '20/15/10/-5', '20/10/0', '10/-5'];
-
 // Who may make a MASSINGER pick (see massingerCanPick). 'random': nobody —
 // the bans are drawn at random when the board starts, with no protects.
 export const MASSINGER_CONTROLS = ['moderator', 'captain', 'anyone', 'random'];
@@ -496,7 +494,14 @@ function normalizeFormat(f = {}) {
     // A shootout tournament's notes for the players, shown in every room.
     notes: String(f.notes ?? '').replace(/\r\n?/g, '\n').replace(/[ \t]+$/gm, '').trim().slice(0, 2000),
     hasBonuses: f.hasBonuses !== false, // default: bonuses on
-    tossupScheme: TOSSUP_SCHEMES.includes(f.tossupScheme) ? f.tossupScheme : '15/10/-5',
+    // What a tossup is worth: any scheme scoring.js can read ("20/15/10/0").
+    tossupScheme: normalizeScheme(f.tossupScheme) || DEFAULT_SCHEME,
+    // A missed bonus part goes to the other team (MODAQ only).
+    bouncebacks: f.bouncebacks === true,
+    // Ties: tossups played before the score is checked again, and whether
+    // they come with bonuses.
+    overtimeTossups: Math.round(clampNum(f.overtimeTossups, 1, 20, 1)),
+    overtimeBonuses: f.overtimeBonuses === true,
     // Tossups in regulation (team games; a shootout reads its whole packet).
     // A pick/ban game is always cut to 20, the rest kept for a tie.
     tossupsPerGame: f.massinger === true ? 20 : Math.round(clampNum(f.tossupsPerGame, 1, 100, 20)),
@@ -692,6 +697,8 @@ function gameSummary(sheet, n) {
   if (!sheet || !Array.isArray(sheet.rows) || !Array.isArray(sheet.teams)) return null;
   const players = new Map();
   let buzzes = 0;
+  // What a plain correct answer is worth here: anything above it is a power.
+  const get = Math.min(...(sheet.values || [10]).filter((v) => v > 0));
   for (const row of sheet.rows) {
     for (const b of row.buzzes || []) {
       const team = sheet.teams[b.team]?.name || '';
@@ -700,7 +707,7 @@ function gameSummary(sheet, n) {
       buzzes++;
       const p = players.get(playerKey(name)) || { name, team, points: 0, powers: 0, tens: 0, negs: 0 };
       p.points += b.points;
-      if (b.points > 10) p.powers++;
+      if (b.points > get) p.powers++;
       else if (b.points > 0) p.tens++;
       else if (b.points < 0) p.negs++;
       players.set(playerKey(name), p);
@@ -3482,7 +3489,7 @@ export function protestableCycle(room, wanted) {
 
 // The reader's page pushes its game on every change; keep the players' view.
 // Clearing (a null match) hides the sheet, e.g. when the reader leaves a game.
-export function setScoresheet(room, match, currentQuestion, hasBonuses = true, protests = [], categories = [], answers = [], questions = [], packetId = null) {
+export function setScoresheet(room, match, currentQuestion, hasBonuses = true, protests = [], categories = [], answers = [], questions = [], packetId = null, values = null) {
   // Which packet the sheet belongs to. A shootout reads several, and the score
   // on screen has to be filed under the one it was scored on — not under
   // whichever the room has moved to since.
@@ -3531,6 +3538,10 @@ export function setScoresheet(room, match, currentQuestion, hasBonuses = true, p
   const questionCeiling = texts.length ? Math.max(0, ceiling - reveal.lag) : 0;
   room.scoresheet = buildPlayerScoresheet(match, currentQuestion, hasBonuses, protests, cats, ceiling,
     answerLines, texts, questionCeiling, reach, Number(room.regulation) || 0);
+  // What the game's tossups are worth, so the page can tell a power from a
+  // superpower.
+  const worth = (Array.isArray(values) ? values : []).map(Number).filter(Number.isInteger).slice(0, 8);
+  if (room.scoresheet && worth.some((v) => v > 0)) room.scoresheet.values = worth;
   // How many tossups the game has: the reader sends one category entry per
   // tossup, whether or not players see categories. A count only, nothing more.
   // Regulation when the packet is longer: the rest are overtime questions (a

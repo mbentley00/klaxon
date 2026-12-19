@@ -30,8 +30,8 @@
 //            `questions`, which a new grid starts with)
 //   current: slot id | null — what is on now, for the players' "now playing"
 //   scoring: round -> point values, when a packet isn't scored the
-//            tournament's way ("20/10/-5"). A text packet takes one of the
-//            schemes MODAQ reads (a get is 10 there); an audio or visual one
+//            tournament's way ("20/10/-5"). A text packet takes a
+//            tossup scheme (see public/js/scoring.js); an audio or visual one
 //            any values, since the grid is all it has.
 //   shared:  round -> { room: CODE, at } — the shelf: packets a moderator
 //            shared, which any room's moderator can take and read.
@@ -42,6 +42,7 @@
 // ---------------------------------------------------------------------------
 
 import { csvCell } from './csv.js';
+import { normalizeScheme } from '../public/js/scoring.js';
 
 export const KINDS = ['text', 'audio', 'visual'];
 
@@ -53,8 +54,6 @@ export const KINDS = ['text', 'audio', 'visual'];
 export const fileKey = (round) => String(round ?? '').trim().replace(/[^A-Za-z0-9 _.-]/g, '_').replace(/\.+/g, '.')
   .replace(/^[._]+|[._]+$/g, '').slice(0, 60) || 'round';
 const sameFile = (a, b) => fileKey(a) === fileKey(b);
-// The schemes MODAQ can score a text packet with (see store.TOSSUP_SCHEMES).
-export const TEXT_SCHEMES = ['15/10/-5', '20/15/10/-5', '20/10/0', '10/-5'];
 
 /**
  * Point values for a grid: "20/10/-5", "10", "15/10/-5"... Whole numbers,
@@ -210,8 +209,9 @@ export function normalizeDay(input, { textRounds = [], roomCodes = [] } = {}) {
       if (!vals) { errors.push(`“${round}”: points like 10 or 20/10/-5.`); continue; }
       scoring[round] = valuesText(vals);
     } else {
-      if (!TEXT_SCHEMES.includes(String(v))) { errors.push(`“${round}”: MODAQ scores ${TEXT_SCHEMES.join(', ')}.`); continue; }
-      scoring[round] = String(v);
+      const scheme = normalizeScheme(v);
+      if (!scheme) { errors.push(`“${round}”: points like 15/10/-5 or 20/15/10/0.`); continue; }
+      scoring[round] = scheme;
     }
   }
   const current = slots.some((s) => s.id === input?.current) ? input.current : null;

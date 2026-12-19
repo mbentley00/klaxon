@@ -74,7 +74,9 @@ const GUIDE_MAX_CHARS = 60;
 const GUIDE_MAX_WORDS = 8;
 const STYLE_MAJORITY = 0.6;         // how much of a packet must share a habit before an exception is odd
 
-const POWER = /\(\*\)/g;
+// "( * )", "[*]" and "[(*)]" count: MODAQ takes them as the mark too.
+const POWER = /[([]+\s*\*\s*[)\]]+/g;
+const SUPERPOWER = /[([]+\s*\+\s*[)\]]+/g;
 // A bracketed aside that is a note TO the moderator, not a pronunciation guide.
 // These are legitimately long ("Note to reader: read the answer line first"),
 // so they're exempt from the runaway-guide check.
@@ -192,7 +194,7 @@ function checkTossups(tossups, out) {
       out.push(finding('warning', 'extra-power', `${stars} power markers in one tossup.`, at));
     }
     if (stars === 1 && q.length > 200) {
-      const at01 = q.indexOf('(*)') / q.length;
+      const at01 = q.search(POWER) / q.length;
       if (at01 < POWER_MIN_POS || at01 > POWER_MAX_POS) {
         out.push(finding('warning', 'power-position',
           `Power marker at ${Math.round(at01 * 100)}% of the question. Probably misplaced.`, at));
@@ -377,6 +379,47 @@ function checkDuplicates(tossups, out) {
     } else {
       seen.set(key, i);
     }
+  });
+}
+
+// --- powers, at upload --------------------------------------------------------
+// In a set with powers nearly every tossup has some: one with no mark, or with
+// nothing before its mark, is worth a look before the round is read.
+
+const marksIn = (tossups) => tossups.map((t) => {
+  const q = plain(t?.question);
+  const at = { power: q.search(POWER), super: q.search(SUPERPOWER) };
+  // A (+) alone with "For 15 points" is in power to its end, on purpose.
+  return { ...at, words: (i) => (q.slice(0, i).match(/[\p{L}\p{N}]+/gu) || []).length,
+    toTheEnd: at.super >= 0 && at.power < 0 && /\bfor (?:15|fifteen) points\b/i.test(q) };
+});
+
+/**
+ * The tossups whose powers look wrong, for each packet of a set: an array of
+ * sentences per packet, empty when there is nothing to check. Whether the set
+ * has powers (and superpowers) at all is judged over all its tossups.
+ */
+export function checkPowers(packets) {
+  const all = packets.map((p) => marksIn(Array.isArray(p?.tossups) ? p.tossups : []));
+  const every = all.flat();
+  const uses = (kind) => every.filter((m) => m[kind] >= 0 || m.toTheEnd).length > every.length / 2;
+  const powers = uses('power');
+  const supers = every.filter((m) => m.super >= 0).length > every.length / 2;
+  return all.map((marks) => {
+    const none = [], noSuper = [], empty = [];
+    marks.forEach((m, i) => {
+      if (powers && m.power < 0 && !m.toTheEnd) none.push(i + 1);
+      else if (supers && m.super < 0) noSuper.push(i + 1);
+      const first = [m.power, m.super].filter((x) => x >= 0);
+      if (first.length && m.words(Math.min(...first)) === 0) empty.push(i + 1);
+    });
+    const say = (ns, one, many) => (ns.length ? [`${ns.length === 1 ? 'Tossup' : 'Tossups'} ${listNumbers(ns)} ${ns.length === 1 ? one : many}.`] : []);
+    if (none.length && none.length === marks.length) return ['No tossup has a power mark (*).'];
+    return [
+      ...say(none, 'has no power mark (*)', 'have no power mark (*)'),
+      ...say(noSuper, 'has no superpower mark (+)', 'have no superpower mark (+)'),
+      ...say(empty, 'has no words in power', 'have no words in power')
+    ];
   });
 }
 

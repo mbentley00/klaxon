@@ -21,6 +21,8 @@
 //     without somewhere to put it, it ends up in the answer box.
 // ---------------------------------------------------------------------------
 
+import { DEFAULT_SCHEME, normalizeScheme } from '../public/js/scoring.js';
+
 // What a room KEEPS, and what it SENDS, are different numbers. Every state
 // broadcast used to carry the whole log, so the log had to stay small — which
 // also meant an evening's conversation was gone by the end of it. The room now
@@ -357,7 +359,6 @@ export function transcript(room, { name, code } = {}) {
 export const WITHDRAW_MODES = ['free', 'none', 'typed', 'rationed'];
 export const DEFAULT_WITHDRAW_COOLDOWN = 5;
 const MAX_WITHDRAW_COOLDOWN = 40;
-export const SCHEMES = ['15/10/-5', '20/15/10/-5', '20/10/0', '10/-5'];
 const MAX_PACKETS = 40;
 const MAX_NOTES = 2000;
 const PACKET_ID = /^p[0-9a-z]{1,16}$/;
@@ -383,8 +384,8 @@ export function normalizeSession(input, prev = null) {
     // `scheme`: this packet's own scoring, where packets differ (a festivus
     // day); `dayScheme`: what the day said when it last set it, so the day
     // changing its mind wins over the room's and nothing else does.
-    const scheme = SCHEMES.includes(p?.scheme) ? p.scheme : null;
-    const dayScheme = SCHEMES.includes(p?.dayScheme) ? p.dayScheme : null;
+    const scheme = normalizeScheme(p?.scheme);
+    const dayScheme = normalizeScheme(p?.dayScheme);
     packets.push({ id, name: clean(p?.name, 80) || `Packet ${packets.length + 1}`, tossups: count(p?.tossups), bonuses: count(p?.bonuses),
       ...(source ? { source } : {}), ...(scheme ? { scheme } : {}), ...(dayScheme ? { dayScheme } : {}) });
     if (packets.length >= MAX_PACKETS) break;
@@ -399,7 +400,7 @@ export function normalizeSession(input, prev = null) {
     withdrawCooldown: Math.max(1, Math.min(MAX_WITHDRAW_COOLDOWN,
       Math.floor(Number(input?.withdrawCooldown)) || DEFAULT_WITHDRAW_COOLDOWN)),
     scoring: {
-      scheme: SCHEMES.includes(input?.scoring?.scheme) ? input.scoring.scheme : '15/10/-5',
+      scheme: normalizeScheme(input?.scoring?.scheme) || DEFAULT_SCHEME,
       bonuses: input?.scoring?.bonuses === true
     },
     packets,

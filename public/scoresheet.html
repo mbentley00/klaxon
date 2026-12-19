@@ -52,6 +52,12 @@
         </div>
       </div>
       <p id="setup-schedule" class="setup-note hidden"></p>
+      <div class="setup-scoring hidden" id="setup-scoring">
+        <label for="setup-scheme">Scoring</label>
+        <select id="setup-scheme"></select>
+        <label>Tossups <input type="number" id="setup-tossups" value="20" min="1" max="100" /></label>
+        <label class="toggle"><input type="checkbox" id="setup-bonuses" checked /> Bonuses</label>
+      </div>
       <div class="setup-teams" id="setup-teams"></div>
       <div class="setup-go">
         <button id="setup-start" class="primary big">Start</button>

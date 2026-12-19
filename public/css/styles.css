@@ -681,6 +681,11 @@ button.active { background: var(--accent-fill); color: var(--on-accent); }
   color: var(--on-accent);
   cursor: pointer;
 }
+/* Every tab in sight where there's room; a phone scrolls the row sideways. */
+@media (min-width: 700px) {
+  .tabbar { flex-wrap: wrap; gap: 5px; }
+  .tabbar .tab { font-size: .8rem; padding: .5em .55em; }
+}
 .tabbar .tab.ghost {
   background: transparent;
   color: var(--ink);
@@ -1710,7 +1715,7 @@ body.compact #shootout-view, body.compact #chat-view, body.compact #session-view
 .gate-fullname input { flex: 1 1 0; min-width: 0; }
 
 /* A shootout tournament's console: rooms, results and settings only. */
-.shootout-t .tab[data-tab="stats"], .shootout-t .panel[data-tab="stats"] { display: none !important; }
+.shootout-t .tab[data-tab="structure"], .shootout-t .panel[data-tab="structure"], .shootout-t #stats-panel { display: none !important; }
 /* Its packets tab is the packets alone: no roster, no team-game options. */
 .shootout-t #packets-panel .modaq-block:not(.round-packets-block) { display: none !important; }
 
@@ -2025,3 +2030,11 @@ body.signin-wait main > :not(#signin-gate):not(#signin-checking) { display: none
 .grid-size input { width: 5em; padding: 4px 8px; }
 .buzz-answer { font-weight: 600; }
 .buzz-answer.typing { opacity: .7; font-style: italic; }
+/* A custom scoring scheme: a box per value, under its select. */
+.scheme-custom { margin: 8px 0 12px; padding: 10px 12px; border: 1.5px solid var(--soft); border-radius: var(--radius); }
+.scheme-values { display: flex; flex-wrap: wrap; gap: 10px 16px; }
+.scheme-values label { display: flex; flex-direction: column; gap: 4px; flex: 0 1 8.5em; font-size: .85rem; font-weight: 600; }
+.scheme-values input { width: 6.5em; }
+.scheme-values .hint { font-weight: 400; }
+.scheme-custom .msg { margin: 8px 0 0; }
+.scheme-custom .msg:empty { display: none; }

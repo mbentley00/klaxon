@@ -9,8 +9,6 @@ import { api, el } from './util.js';
 import { readXlsx, parseSchedule, zonedTime } from './schedule-import.js';
 
 const KINDS = [['text', 'Text'], ['audio', 'Audio'], ['visual', 'Visual']];
-// What MODAQ can score a text packet with (a get is 10 there).
-const TEXT_SCHEMES = ['15/10/-5', '20/15/10/-5', '20/10/0', '10/-5'];
 const kids = (...xs) => xs.filter((x) => x != null && x !== false && x !== '');
 const ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || 'your time zone';
 const pad = (n) => String(n).padStart(2, '0');
@@ -191,14 +189,8 @@ export function mountFestivus(root, { code, directorToken }) {
     const media = kindOf(round) !== 'text';
     const cur = day.scoring[round] || '';
     const set = (v) => { if (v) day.scoring[round] = v; else delete day.scoring[round]; changed(); };
-    if (!media) {
-      return el('label', { className: 'hint fv-points' }, 'Points ',
-        el('select', { onchange: (e) => set(e.target.value) },
-          el('option', { value: '', selected: !cur }, `${loaded.scheme} (default)`),
-          ...TEXT_SCHEMES.filter((sc) => sc !== loaded.scheme).map((sc) => el('option', { value: sc, selected: cur === sc }, sc))));
-    }
     return el('label', { className: 'hint fv-points' }, 'Points ',
-      el('input', { value: cur, placeholder: loaded.scheme, maxLength: 30, className: 'fv-pts', title: `Like 10, or 20/10/-5. Empty: ${loaded.scheme}.`,
+      el('input', { value: cur, placeholder: loaded.scheme, maxLength: 30, className: 'fv-pts', title: media ? `Like 10, or 20/10/-5. Empty: ${loaded.scheme}.` : `Superpower, power, get, neg: like 15/10/-5 or 20/15/10/0. Empty: ${loaded.scheme}.`,
         onchange: (e) => set(e.target.value.trim()) }));
   }
   function kindControl(round) {

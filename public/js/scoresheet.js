@@ -5,6 +5,7 @@
 // players' scoresheet, the room board, stats and standings work unchanged.
 import { staffPlayerId, recall, remember, api, $, el } from './util.js';
 import * as M from './scoresheet-model.js';
+import { schemePicker } from './scheme-picker.js';
 import { renderJoinRequests } from './join-requests.js';
 
 const code = (location.pathname.split('/')[2] || '').toUpperCase();
@@ -146,6 +147,7 @@ function sendGame() {
     currentQuestion: st.over ? st.n : st.n + 1,
     hasBonuses: sheet.hasBonuses,
     regulation: sheet.regulation,
+    tossupValues: [...M.scheme(sheet).correct, M.scheme(sheet).neg],
     protests: M.gameProtests(sheet),
     lastUpdate: Date.now(),
     export: { round: sheet.round, inProgress: true, regulation: sheet.regulation, atEnd: st.over },
@@ -175,8 +177,15 @@ function showSetup() {
   const last = recall('sheetLastRound:' + code);
   const at = rounds.indexOf(last);
   sel.value = scheduled ?? (at >= 0 && rounds[at + 1] ? rounds[at + 1] : (rounds[0] ?? OTHER));
+  // No director to set the scoring: whoever sets up the game does.
+  if (!setup.tournament) {
+    $('#setup-scoring').classList.remove('hidden');
+    setupScheme ||= schemePicker($('#setup-scheme'));
+    setupScheme.set(recall('sheetScheme') || setup.format?.tossupScheme);
+  }
   onRound();
 }
+let setupScheme = null;
 $('#setup-round').onchange = onRound;
 
 function onRound() {
@@ -284,8 +293,16 @@ $('#setup-start').onclick = () => {
   msg.textContent = '';
   const teams = [a, b].map((t) => ({ name: t.name, players: t.players, lineup: t.players.filter((p) => t.lineup.has(p)) }));
   remember('sheetLastRound:' + code, round);
+  // A tournament's scoring is its director's; a room of its own chooses here.
+  const own = !setup.tournament;
+  if (own && $('#setup-scheme').dataset.invalid) return void (msg.textContent = $('#setup-scheme').dataset.invalid);
+  if (own) remember('sheetScheme', $('#setup-scheme').value);
   const next = M.newSheet({
-    round, scheme: setup.format?.tossupScheme, hasBonuses: setup.format?.hasBonuses, regulation: setup.regulation, teams,
+    round, teams,
+    scheme: own ? $('#setup-scheme').value : setup.format?.tossupScheme,
+    hasBonuses: own ? $('#setup-bonuses').checked : setup.format?.hasBonuses,
+    regulation: own ? Math.min(100, Math.max(1, Math.round(Number($('#setup-tossups').value)) || 20)) : setup.regulation,
+    overtimeTossups: setup.format?.overtimeTossups, overtimeBonuses: setup.format?.overtimeBonuses,
   });
   // A new game for the room: the players' scoresheet starts over, and the
   // teams go up so each buzzer is linked to its player.
@@ -304,7 +321,13 @@ function showGame() {
   renderGame();
 }
 
-const vClass = (v) => (v < 0 ? 'vneg' : v >= 15 ? `v${v === 15 ? 15 : 20}` : '');
+// A power's colour, and a superpower's, whatever they are worth.
+const vClass = (v) => {
+  if (v < 0) return 'vneg';
+  const c = M.scheme(sheet).correct;
+  if (v <= c[c.length - 1]) return '';
+  return c.length === 3 && v === c[0] ? 'v20' : 'v15';
+};
 const label = (s, i) => (i < s.regulation ? String(i + 1) : `OT${i - s.regulation + 1}`);
 
 function renderGame() {
@@ -858,7 +881,7 @@ function renderReview() {
       el('tbody', {}, ...team.players.filter((p) => t.players[ti][p]?.tuh || t.players[ti][p]?.pts).map((p) => {
         const line = t.players[ti][p];
         return el('tr', {}, el('td', { textContent: p }), el('td', { textContent: String(line.tuh) }),
-          ...values.map((v) => el('td', { className: v < 0 ? 'n' : v >= 15 ? 'p' : '', textContent: String(line.counts[v] || 0) })),
+          ...values.map((v) => el('td', { className: v < 0 ? 'n' : v > sch.correct[sch.correct.length - 1] ? 'p' : '', textContent: String(line.counts[v] || 0) })),
           el('td', { className: 't', textContent: String(line.pts) }));
       })));
     const foot = el('div', { className: 'rt-foot' },

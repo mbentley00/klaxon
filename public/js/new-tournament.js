@@ -1,5 +1,7 @@
 import { api, remember, recall, readFileText, readPacketFile, failedFiles, byFileName, $, el } from './util.js';
 import { parseSpreadsheet, toStoredRoster } from './roster-parse.js';
+import { schemePicker } from './scheme-picker.js';
+import { readScheme } from './scoring.js';
 
 const msg = $('#msg');
 const say = (t, ok = true) => { msg.textContent = t; msg.className = 'msg ' + (ok ? 'good' : 'bad'); };
@@ -66,6 +68,7 @@ async function matchBonusesToPackets(fileList) {
   if (!read) { note.textContent = bad ? 'None of these are packet JSON files.' : ''; return; }
   const has = withBonuses > 0;
   for (const id of ['#fmt-bonuses', '#so-bonuses']) { const box = $(id); if (box) box.checked = has; }
+  showBonusRules();
   const what = withBonuses === read ? (read === 1 ? 'The packet has bonuses' : 'All the packets have bonuses')
     : withBonuses ? `${withBonuses} of ${read} packets have bonuses` : (read === 1 ? 'The packet has no bonuses' : 'None of the packets have bonuses');
   note.textContent = `${read} packet${read === 1 ? '' : 's'} read.${bad ? ` ${bad} file${bad === 1 ? " isn't" : "s aren't"} packet JSON.` : ''}`;
@@ -82,14 +85,20 @@ const showQuestionsBox = $('#fmt-show-questions');
 const showLag = () => $('#fmt-question-lag-row').classList.toggle('hidden', !showQuestionsBox.checked);
 showQuestionsBox.addEventListener('change', showLag);
 showLag();
+const soScheme = schemePicker($('#so-scheme')), fmtScheme = schemePicker($('#fmt-scheme'));
+// Bouncebacks and overtime bonuses mean nothing without bonuses.
+const showBonusRules = () => {
+  for (const id of ['#fmt-bounce-row', '#fmt-ot-bonuses-row']) $(id).classList.toggle('hidden', !$('#fmt-bonuses').checked);
+};
+$('#fmt-bonuses').addEventListener('change', showBonusRules);
 // Words out of power: needs a power mark to count from, and the players'
 // scoresheet, which the pop-up is drawn from.
 const showMargin = () => {
-  const powers = (scheme) => scheme.value !== '10/-5';
+  const powers = (scheme) => readScheme(scheme.value).correct.length > 1;
   $('#so-power-margin-row').classList.toggle('hidden', !powers($('#so-scheme')) && !$('#so-festivus').checked);
   $('#fmt-power-margin-row').classList.toggle('hidden', !powers($('#fmt-scheme')) || !$('#fmt-player-scoresheet').checked);
 };
-for (const id of ['#so-scheme', '#fmt-scheme', '#fmt-player-scoresheet']) $(id).addEventListener('change', showMargin);
+for (const id of ['#so-scheme', '#fmt-scheme', '#fmt-player-scoresheet']) { $(id).addEventListener('change', showMargin); $(id).addEventListener('scheme', showMargin); }
 
 // A festivus day scores packet by packet (on the Day tab), and its boards show
 // the packet being played, so the one scoring choice and the carry-over
@@ -193,7 +202,7 @@ let gamesPlayed = 0;
 let loadedScoring = '';
 const scoringNow = () => kind() === 'shootout'
   ? `${$('#so-scheme').value}|${$('#so-bonuses').checked}`
-  : `${$('#fmt-scheme').value}|${$('#fmt-bonuses').checked}|${$('#fmt-tossups').value}`;
+  : `${$('#fmt-scheme').value}|${$('#fmt-bonuses').checked}|${$('#fmt-tossups').value}|${$('#fmt-bounce').checked}|${$('#fmt-ot').value}|${$('#fmt-ot-bonuses').checked}`;
 
 async function directorTokenFor(code) {
   const kept = recall('directorToken:' + code);
@@ -253,7 +262,7 @@ async function startEditing() {
     document.querySelector(`input[name=so-withdraw][value=${mode}]`).checked = true;
     if (d.withdrawCooldown > 0) $('#so-cooldown').value = d.withdrawCooldown;
     showCooldown();
-    $('#so-scheme').value = f.tossupScheme || '15/10/-5';
+    soScheme.set(f.tossupScheme);
     $('#so-bonuses').checked = f.hasBonuses === true;
     showFestivus();
     $('#so-notes').value = f.notes || '';
@@ -261,9 +270,13 @@ async function startEditing() {
     $('#so-power-margin').checked = t.powerMargin === true;
     showMargin();
   } else {
-    $('#fmt-scheme').value = f.tossupScheme || '15/10/-5';
+    fmtScheme.set(f.tossupScheme);
     $('#fmt-tossups').value = f.tossupsPerGame ?? 20;
     $('#fmt-bonuses').checked = f.hasBonuses !== false;
+    $('#fmt-bounce').checked = f.bouncebacks === true;
+    $('#fmt-ot').value = f.overtimeTossups ?? 1;
+    $('#fmt-ot-bonuses').checked = f.overtimeBonuses === true;
+    showBonusRules();
     $('#fmt-player-scoresheet').checked = t.playerScoresheet !== false;
     $('#fmt-scoresheet-categories').checked = t.scoresheetCategories === true;
     $('#fmt-show-questions').checked = t.showQuestions === true;
@@ -367,6 +380,9 @@ function teamSettings() {
     format: {
       hasBonuses: $('#fmt-bonuses').checked,
       tossupScheme: $('#fmt-scheme').value,
+      bouncebacks: $('#fmt-bonuses').checked && $('#fmt-bounce').checked,
+      overtimeTossups: Number($('#fmt-ot').value) || 1,
+      overtimeBonuses: $('#fmt-bonuses').checked && $('#fmt-ot-bonuses').checked,
       tossupsPerGame: Number($('#fmt-tossups').value) || 20,
       massinger: $('#fmt-massinger').checked,
       massingerTimerSec: Number($('#fmt-massinger-timer').value),
@@ -421,6 +437,11 @@ $('#create-tournament').addEventListener('click', async () => {
     nameBox.focus();
     nameBox.scrollIntoView({ block: 'center' });
     return say('Give the tournament a name.', false);
+  }
+  const scheme = $(kind() === 'shootout' ? '#so-scheme' : '#fmt-scheme');
+  if (scheme.dataset.invalid) {
+    scheme.scrollIntoView({ block: 'center' });
+    return say(`Scoring: ${scheme.dataset.invalid}`, false);
   }
   btn.disabled = true;
   if (editCode) {

@@ -1,5 +1,6 @@
 import { massingerPicksCsv } from './massingerRecord.js';
 import { roundNumberOf, sortRoundLabels } from './stats.js';
+import { readScheme } from '../public/js/scoring.js';
 
 // --- A tournament's buzz points for quizbowlbuzzpoints.com ------------------
 // The site is built by JemCasey's buzzpoint-migrator, which reads one `data/`
@@ -21,7 +22,13 @@ import { roundNumberOf, sortRoundLabels } from './stats.js';
 // Rounds are numbered by the director's round order, since a label like "TB1"
 // isn't a number.
 
-const SCHEME_FORMAT = { '15/10/-5': 'powers', '20/15/10/-5': 'superpowers', '20/10/0': 'pace', '10/-5': 'acf' };
+// The site knows four formats: the nearest one (it reads the points from the games).
+function siteFormat(scheme) {
+  const { correct, neg } = readScheme(scheme);
+  if (correct.length === 3) return 'superpowers';
+  if (correct.length === 1) return 'acf';
+  return correct[0] === 20 && neg === 0 ? 'pace' : 'powers';
+}
 
 // Safe as a file or folder name on every OS, and left alone by the importer's
 // cleanup (it strips "copy", ".json" and "(N)", which would split a game from
@@ -178,7 +185,7 @@ export function tournamentBuzzpointsExport(t, rounds, matches, { gamesOnly = fal
       name: setName,
       difficulty: '',
       metadataStyle: 1,
-      format: SCHEME_FORMAT[t.format?.tossupScheme] || 'powers',
+      format: siteFormat(t.format?.tossupScheme),
       bonuses: hasBonuses
     }, null, 4) },
     { name: `${edition}/index.json`, data: JSON.stringify({ name: date, date }, null, 4) },

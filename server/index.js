@@ -28,6 +28,8 @@ import { toPacketNumbers } from './packetNumbers.js';
 import { buildGameState } from './gameState.js';
 import * as swiss from './swiss.js';
 import { checkMassingerPacket } from './massingerCheck.js';
+import { checkPowers } from '../public/js/packet-lint.js';
+import { readScheme } from '../public/js/scoring.js';
 import * as accounts from './accounts.js';
 import { parseYellowFruit, planImport } from './yfimport.js';
 import { buildYft } from './yft.js';
@@ -333,11 +335,11 @@ async function notifyDirectorsOfProtest(room, protest) {
     to,
     subject: `Protest in ${where}: ${q}`,
     text: `${who} protested ${q} in ${where} of ${t.name || t.code}.` +
-      `${reasonText ? `\n\n${reasonText}` : ''}\n\nOnce the moderator records it in MODAQ, rule on it in the director console under Game Data & Protests: ${url}`,
+      `${reasonText ? `\n\n${reasonText}` : ''}\n\nOnce the moderator records it in MODAQ, rule on it in the director console under Game Data, Protests, Stats: ${url}`,
     html: `<div style="font-family:system-ui,Arial,sans-serif;font-size:15px;color:#17130d;line-height:1.5;max-width:520px">` +
       `<p><strong>${escHtml(who)}</strong> protested <strong>${escHtml(q)}</strong> in ${escHtml(where)} of ${escHtml(t.name || t.code)}.</p>` +
       (reasonText ? `<blockquote style="margin:0;padding:10px 14px;border-left:3px solid #ddd5c5;color:#333">${escHtml(reasonText)}</blockquote>` : '') +
-      `<p>Once the moderator records it in MODAQ, rule on it in the <a href="${escHtml(url)}">director console</a> under Game Data &amp; Protests.</p>` +
+      `<p>Once the moderator records it in MODAQ, rule on it in the <a href="${escHtml(url)}">director console</a> under Game Data, Protests, Stats.</p>` +
       `<hr style="border:none;border-top:1px solid #eee;margin:20px 0"><p style="font-size:12px;color:#888">Klaxon</p></div>`
   });
 }
@@ -1302,6 +1304,12 @@ app.get('/api/tournaments/:code/packets', ah(async (req, res) => {
       catch { /* unreadable: no check */ }
     }));
   }
+  // Tossups with no powers in a set that has them, which is nearly always a
+  // slip in the packet. Not for a set scored without powers.
+  if (readScheme(t.format?.tossupScheme).correct.length > 1) {
+    const read = await Promise.all(packets.map((p) => artifacts.getPacket(bucket, p.round).then(JSON.parse).catch(() => null)));
+    checkPowers(read).forEach((issues, i) => { if (issues.length) packets[i].powerIssues = issues; });
+  }
   res.json({ packets, alwaysOpen: packetsAlwaysOpen(t) });
 }));
 
@@ -2254,7 +2262,8 @@ app.get('/api/rooms/:code/sheet-setup', ah(async (req, res) => {
     playedRounds,
     room: { code: room.code, name: room.name, tournamentCode: room.tournamentCode || null },
     tournament: t ? { code: t.code, name: t.name } : null,
-    format: { tossupScheme: t?.format?.tossupScheme || '15/10/-5', hasBonuses: t ? t.format?.hasBonuses !== false : true },
+    format: { tossupScheme: t?.format?.tossupScheme || '15/10/-5', hasBonuses: t ? t.format?.hasBonuses !== false : true,
+      overtimeTossups: t?.format?.overtimeTossups || 1, overtimeBonuses: t?.format?.overtimeBonuses === true },
     regulation: t?.format?.tossupsPerGame || 20,
     rounds: roundList,
     anyRound: rounds === ALL_ROUNDS,
@@ -4959,7 +4968,7 @@ io.on('connection', (socket) => {
           // Which of a shootout's packets this game is, so the score can be
           // filed under the right one when the room moves on (see
           // setShootoutCurrent). Absent in every other mode.
-          typeof payload.packet === 'string' ? payload.packet : null);
+          typeof payload.packet === 'string' ? payload.packet : null, payload.tossupValues);
         if ((room.scoresheet?.current ?? null) !== questionWas) answers.questionChanged(room);
         store.addPowerMargins(room, payload.missedPowers);
         // A team's protest is filed once MODAQ's game has it (the moderator

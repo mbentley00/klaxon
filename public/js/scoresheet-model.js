@@ -17,24 +17,25 @@
 //   checks: { '10': true },  // score checks both teams agreed to
 //   final: false             // saved as the final result
 // }
-// Overtime tossups have no bonus, and one is played at a time while the score
-// is tied after regulation.
+// While the score is tied after regulation, overtime is played in blocks of
+// `overtimeTossups` (1 unless the format says more), without bonuses unless
+// `overtimeBonuses`.
 
-export const SCHEMES = {
-  '15/10/-5': { correct: [15, 10], neg: -5 },
-  '20/15/10/-5': { correct: [20, 15, 10], neg: -5 },
-  '20/10/0': { correct: [20, 10], neg: 0 },
-  '10/-5': { correct: [10], neg: -5 },
-};
-export const scheme = (sheet) => SCHEMES[sheet.scheme] || SCHEMES['15/10/-5'];
+import { DEFAULT_SCHEME, normalizeScheme, readScheme } from './scoring.js';
 
-export function newSheet({ round, scheme: sch = '15/10/-5', hasBonuses = true, regulation = 20, teams }) {
+export const scheme = (sheet) => readScheme(sheet.scheme);   // { correct: [20, 15, 10], neg: -5 }
+
+export function newSheet({ round, scheme: sch = DEFAULT_SCHEME, hasBonuses = true, regulation = 20,
+  overtimeTossups = 1, overtimeBonuses = false, teams }) {
   return {
     v: 1,
     round: String(round ?? ''),
-    scheme: SCHEMES[sch] ? sch : '15/10/-5',
+    scheme: normalizeScheme(sch) || DEFAULT_SCHEME,
     hasBonuses: hasBonuses !== false,
     regulation: Number(regulation) > 0 ? Number(regulation) : 20,
+    // Ties: how many tossups before the score is checked again, and whether they have bonuses.
+    overtimeTossups: Math.max(1, Math.round(Number(overtimeTossups)) || 1),
+    overtimeBonuses: overtimeBonuses === true,
     bonusParts: 3,
     partValue: 10,
     teams: teams.map((t) => ({
@@ -57,7 +58,7 @@ const clone = (s) => JSON.parse(JSON.stringify(s));
 // The tossup being scored: the next one, or a past one being re-entered.
 export const curIndex = (s) => (s.editing != null ? s.editing : s.cycles.length);
 export const isOvertime = (s, i) => i >= s.regulation;
-export const bonusFor = (s, i) => s.hasBonuses && !isOvertime(s, i);
+export const bonusFor = (s, i) => s.hasBonuses && (!isOvertime(s, i) || s.overtimeBonuses === true);
 
 export function winnerOf(cycle) {
   const right = (cycle?.buzzes || []).find((b) => b.v > 0);
@@ -101,7 +102,7 @@ export function status(s) {
   const n = s.cycles.length;
   const { scores } = tally(s);
   const tied = scores.length === 2 && scores[0] === scores[1];
-  const over = n >= s.regulation && !tied;
+  const over = n >= s.regulation && !tied && (n - s.regulation) % (s.overtimeTossups || 1) === 0;
   return { n, scores, tied, over, overtime: n >= s.regulation && !over };
 }
 

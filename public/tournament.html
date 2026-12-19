@@ -36,8 +36,8 @@
       <button class="tab hidden" data-tab="gameday" id="tab-gameday">Gameday</button>
       <button class="tab hidden" data-tab="day" id="tab-day">Day</button>
       <button class="tab" data-tab="packets">Packets &amp; roster</button>
-      <button class="tab" data-tab="results">Game Data &amp; Protests</button>
-      <button class="tab" data-tab="stats">Stats</button>
+      <button class="tab" data-tab="results">Game Data, Protests, Stats</button>
+      <button class="tab" data-tab="structure" id="tab-structure">Tournament Structure</button>
       <button class="tab" data-tab="settings">Moderators &amp; links</button>
     </nav>
     <p id="modaq-msg" class="msg"></p>
@@ -177,6 +177,54 @@
     </section>
 
     <!-- ============================== RESULTS ============================== -->
+    <!-- Public live stats + YellowFruit report (no token needed to view) -->
+    <section class="panel" id="stats-panel" data-tab="results">
+      <h3>Live stats</h3>
+      <div class="modaq-block">
+        <h4>Rooms</h4>
+        <p id="live-summary" class="live-summary"></p>
+        <div id="live-board" class="live-board"></div>
+        <p id="live-empty" class="hint">No rooms yet.</p>
+      </div>
+      <p class="hint">Public. No answer lines.</p>
+      <label class="share-row">
+        <span>Public stats link</span>
+        <span class="copy-field">
+          <input id="stats-link" readonly />
+          <button id="stats-copy" class="copy-btn tiny">Copy</button>
+          <a id="stats-open" class="btnlink tiny" target="_blank" rel="noopener">Open</a>
+        </span>
+      </label>
+      <button id="stats-download" class="primary tiny">Download YellowFruit report (.zip)</button>
+
+      <div class="modaq-block">
+        <h4>Buzzpoints</h4>
+        <p class="hint">Every scored buzz, with answer lines. Private.</p>
+        <div class="row">
+          <a id="buzzpoints-open" class="btnlink tiny" target="_blank" rel="noopener">Open report</a>
+          <a id="buzzpoints-csv" class="btnlink tiny ghost">CSV</a>
+          <a id="buzzpoints-zip" class="btnlink tiny ghost"
+            title="buzzpoint-migrator data/ folder. Fill in difficulty and level in both index.json files.">quizbowlbuzzpoints.com (.zip)</a>
+          <a id="buzzpoints-games" class="btnlink tiny ghost"
+            title="Games only, for a set already on quizbowlbuzzpoints.com.">Games only (.zip)</a>
+        </div>
+        <label class="vol" style="margin-top: 14px"><input type="checkbox" id="buzz-points" />
+          also record buzzes that lost the race</label>
+        <p class="hint" id="buzz-points-note"></p>
+      </div>
+
+      <div class="modaq-block">
+        <h4>Temporary share links</h4>
+        <p class="hint">Buzzpoint links show answer lines.</p>
+        <div class="row">
+          <button id="share-new-stats" class="tiny">New stats link (7 days)</button>
+          <button id="share-new-buzzpoints" class="tiny">New buzzpoints link (7 days)</button>
+        </div>
+        <ul id="share-list" class="players"></ul>
+        <p id="share-msg" class="msg"></p>
+      </div>
+    </section>
+
     <section class="panel" id="results-panel" data-tab="results">
       <h3>Game Data &amp; Protests</h3>
 
@@ -218,7 +266,7 @@
     </section>
 
     <!-- Tournament structure: phases, divisions, brackets (director only) -->
-    <section class="panel" id="structure-panel" data-tab="stats">
+    <section class="panel" id="structure-panel" data-tab="structure">
       <h3>Tournament structure</h3>
       <p class="hint">Optional. Splits the stats by phase, division and bracket. Each division and bracket also gets its own view of the stats pages.</p>
       <div class="modaq-block">
@@ -309,54 +357,6 @@
         <summary>Game data API</summary>
         <div id="api-access"><p class="hint">Loading…</p></div>
       </details>
-    </section>
-
-    <!-- Public live stats + YellowFruit report (no token needed to view) -->
-    <section class="panel" id="stats-panel" data-tab="stats">
-      <h3>Live stats</h3>
-      <div class="modaq-block">
-        <h4>Rooms</h4>
-        <p id="live-summary" class="live-summary"></p>
-        <div id="live-board" class="live-board"></div>
-        <p id="live-empty" class="hint">No rooms yet.</p>
-      </div>
-      <p class="hint">Public. No answer lines.</p>
-      <label class="share-row">
-        <span>Public stats link</span>
-        <span class="copy-field">
-          <input id="stats-link" readonly />
-          <button id="stats-copy" class="copy-btn tiny">Copy</button>
-          <a id="stats-open" class="btnlink tiny" target="_blank" rel="noopener">Open</a>
-        </span>
-      </label>
-      <button id="stats-download" class="primary tiny">Download YellowFruit report (.zip)</button>
-
-      <div class="modaq-block">
-        <h4>Buzzpoints</h4>
-        <p class="hint">Every scored buzz, with answer lines. Private.</p>
-        <div class="row">
-          <a id="buzzpoints-open" class="btnlink tiny" target="_blank" rel="noopener">Open report</a>
-          <a id="buzzpoints-csv" class="btnlink tiny ghost">CSV</a>
-          <a id="buzzpoints-zip" class="btnlink tiny ghost"
-            title="buzzpoint-migrator data/ folder. Fill in difficulty and level in both index.json files.">quizbowlbuzzpoints.com (.zip)</a>
-          <a id="buzzpoints-games" class="btnlink tiny ghost"
-            title="Games only, for a set already on quizbowlbuzzpoints.com.">Games only (.zip)</a>
-        </div>
-        <label class="vol" style="margin-top: 14px"><input type="checkbox" id="buzz-points" />
-          also record buzzes that lost the race</label>
-        <p class="hint" id="buzz-points-note"></p>
-      </div>
-
-      <div class="modaq-block">
-        <h4>Temporary share links</h4>
-        <p class="hint">Buzzpoint links show answer lines.</p>
-        <div class="row">
-          <button id="share-new-stats" class="tiny">New stats link (7 days)</button>
-          <button id="share-new-buzzpoints" class="tiny">New buzzpoints link (7 days)</button>
-        </div>
-        <ul id="share-list" class="players"></ul>
-        <p id="share-msg" class="msg"></p>
-      </div>
     </section>
   </main>
 

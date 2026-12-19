@@ -1154,18 +1154,20 @@ function renderEvening(s) {
   $('#evening-table').replaceChildren(el('thead', {}, head), el('tbody', {}, ...rows));
 }
 
-// A tossup buzz's tier from its points. The sheet doesn't carry the format, so
-// a get is the smallest positive the game has scored (10, unless the format is
-// cheaper), a power is anything above it, and a superpower is at least double
-// a get (20 when a get is 10).
+// A tossup buzz's tier from its points, as { get, top }: what a get is worth,
+// and a superpower (Infinity when the format has none). The sheet says what the
+// game's tossups are worth; one without (an older page) goes by what the game
+// has scored.
 function getValueOf(sheet) {
+  const worth = (sheet?.values || []).filter((v) => v > 0);
+  if (worth.length) return { get: Math.min(...worth), top: worth.length > 2 ? Math.max(...worth) : Infinity };
   let get = 10;
   for (const r of sheet?.rows || []) for (const z of r.buzzes || []) if (z.points > 0 && z.points < get) get = z.points;
-  return get;
+  return { get, top: get * 2 };
 }
-function buzzTier(points, get) {
+function buzzTier(points, { get, top }) {
   if (points <= 0) return points < 0 ? 'neg' : 'zero';
-  if (points >= get * 2) return 'superpower';
+  if (points >= top) return 'superpower';
   return points > get ? 'power' : 'get';
 }
 
