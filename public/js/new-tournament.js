@@ -268,6 +268,7 @@ async function startEditing() {
     showFestivus();
     $('#so-notes').value = f.notes || '';
     $('#so-player-notes').checked = t.playerNotes === true;
+    $('#so-player-identifiers').checked = t.playerIdentifiers === true;
     $('#so-power-margin').checked = t.powerMargin === true;
     showMargin();
   } else {
@@ -285,6 +286,7 @@ async function startEditing() {
     showLag();
     $('#fmt-player-errata').checked = t.playerErrata === true;
     $('#fmt-player-notes').checked = t.playerNotes === true;
+    $('#fmt-player-identifiers').checked = t.playerIdentifiers === true;
     $('#fmt-power-margin').checked = t.powerMargin === true;
     $('#fmt-buzz-rank').checked = t.buzzRank === true;
     $('#fmt-gameday').checked = t.gameday === true;
@@ -354,6 +356,7 @@ async function saveEdits() {
     body.defaults = shootoutDefaults();
     body.format = { tossupScheme: $('#so-scheme').value, hasBonuses: $('#so-bonuses').checked, notes: $('#so-notes').value, festivus: $('#so-festivus').checked };
     body.playerNotes = $('#so-player-notes').checked;
+    body.playerIdentifiers = $('#so-player-identifiers').checked;
     body.powerMargin = $('#so-power-margin').checked;
   } else {
     Object.assign(body, teamSettings());
@@ -405,6 +408,7 @@ function teamSettings() {
     questionLag: Number($('#fmt-question-lag').value),
     playerErrata: $('#fmt-player-errata').checked,
     playerNotes: $('#fmt-player-notes').checked,
+    playerIdentifiers: $('#fmt-player-identifiers').checked,
     powerMargin: $('#fmt-power-margin').checked,
     buzzRank: $('#fmt-buzz-rank').checked,
     gameday: $('#fmt-gameday').checked
@@ -524,6 +528,7 @@ async function createShootout() {
     name: $('#tournament-name').value.trim() || undefined,
     defaults: shootoutDefaults(),
     playerNotes: $('#so-player-notes').checked,
+    playerIdentifiers: $('#so-player-identifiers').checked,
     powerMargin: $('#so-power-margin').checked,
     format: {
       kind: 'shootout',

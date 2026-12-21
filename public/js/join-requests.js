@@ -20,7 +20,26 @@ export function renderJoinRequests(box, state, act) {
   for (const m of pending) {
     const team = m.team || '';
     const msg = el('span', { className: 'jr-msg', role: 'status' });
-    const fail = (r) => { msg.textContent = r?.error === 'no_request' ? 'Already answered.' : `Couldn't do that (${r?.error || 'no answer'}).`; };
+    const fail = (r) => { msg.textContent = r?.error === 'no_request' ? 'Already answered.'
+      : r?.error === 'name_taken' ? 'Someone here already has that name. Add them under a different one, or choose the player below if it\'s the same person.' : `Couldn't do that (${r?.error || 'no answer'}).`; };
+    // Says they're a player who is already here, on another device. Two people
+    // must never share a name, so it takes a yes.
+    if (m.sameAs) {
+      const same = el('button', { type: 'button', className: 'tiny primary' }, 'Same person');
+      same.onclick = async () => {
+        const r = await act('approve_join', { playerId: m.id, same: true });
+        if (!r?.ok) fail(r);
+      };
+      const not = el('button', { type: 'button', className: 'tiny ghost' }, 'Turn away');
+      not.onclick = async () => {
+        const r = await act('deny_join', { playerId: m.id });
+        if (!r?.ok) fail(r);
+      };
+      box.append(el('div', { className: 'jr-row' },
+        el('div', { className: 'jr-who-line' }, 'Another device says it is ', el('strong', {}, m.sameAs.name), team ? ` · ${team}` : '', ', who is already in this room'),
+        el('div', { className: 'jr-actions' }, same, not), msg));
+      continue;
+    }
     const name = el('input', { type: 'text', value: m.name, maxLength: 60, className: 'jr-name', ariaLabel: `Name to add ${m.name} as` });
     const add = el('button', { type: 'button', className: 'tiny primary' }, `Add to ${team || 'their team'}`);
     add.onclick = async () => {
@@ -37,7 +56,7 @@ export function renderJoinRequests(box, state, act) {
     if (isWho) {
       isWho.onchange = async () => {
         if (!isWho.value) return;
-        const r = await act('approve_join', { playerId: m.id, name: isWho.value, team });
+        const r = await act('approve_join', { playerId: m.id, name: isWho.value, team, same: already.has(isWho.value) });
         if (!r?.ok) fail(r);
       };
     }

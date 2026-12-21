@@ -287,6 +287,7 @@ app.post('/api/tournaments', ah(async (req, res) => {
     questionLag: req.body?.questionLag,
     playerErrata: req.body?.playerErrata === true,
     playerNotes: req.body?.playerNotes === true,
+    playerIdentifiers: req.body?.playerIdentifiers === true,
     powerMargin: req.body?.powerMargin === true,
     buzzRank: req.body?.buzzRank === true,
     gameday: req.body?.gameday === true
@@ -619,6 +620,7 @@ app.get('/api/tournaments/:code', (req, res) => {
     questionLag: t.questionLag ?? 2,
     playerErrata: t.playerErrata === true,
     playerNotes: t.playerNotes === true,
+    playerIdentifiers: t.playerIdentifiers === true,
     powerMargin: t.powerMargin === true,
     buzzRank: t.buzzRank === true,
     gameday: t.gameday === true
@@ -1092,6 +1094,7 @@ app.patch('/api/tournaments/:code/settings', ah(async (req, res) => {
   }
   // The rooms are sent their state below, with the name.
   if (typeof b.playerNotes === 'boolean') store.setPlayerNotes(t, b.playerNotes);
+  if (typeof b.playerIdentifiers === 'boolean') store.setPlayerIdentifiers(t, b.playerIdentifiers);
   if (typeof b.powerMargin === 'boolean') store.setPowerMargin(t, b.powerMargin);
   if (typeof b.buzzRank === 'boolean' && b.buzzRank !== (t.buzzRank === true)) {
     store.setBuzzRank(t, b.buzzRank);
@@ -3553,7 +3556,7 @@ function rosterRequired(room, tteams) {
   if (!room.tournamentCode || room.settings.shootout || room.correctionOf) return false;
   return [...(tteams || []), ...(room.roster?.teams || [])].some((t) => t.players?.length);
 }
-const normKey = (v) => String(v ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+const normKey = store.normTeam;
 // The roster's spelling of a team a player named (case and punctuation aside).
 function findRosterTeam(room, tteams, name) {
   const key = normKey(name);
@@ -3566,7 +3569,7 @@ function findRosterPlayer(room, tteams, team, name) {
   if (!tkey || !pkey) return null;
   for (const t of [...(room.roster?.teams || []), ...(tteams || [])]) {
     if (normKey(t.name) !== tkey) continue;
-    const player = t.players.find((p) => normKey(p) === pkey);
+    const player = t.players.find((p) => p === name) || t.players.find((p) => normKey(p) === pkey);
     if (player) return { team: t.name, player };
   }
   return null;
@@ -3592,6 +3595,15 @@ function takeSeat(room, deviceId, holder) {
   }
   store.shareSeat(room, deviceId, holder.id);
   return holder.id;
+}
+// "That's me on another device", confirmed: the page asking joins again, now
+// as the player it shares with the first one.
+function letInAsSame(room, m) {
+  const who = store.confirmSamePerson(room, m);
+  const acct = who.claim && m.accountId && room.tournamentCode ? accounts.getAccount(m.accountId) : null;
+  if (acct) accounts.setRosterPick(acct, room.tournamentCode, who.claim);
+  emitToMember(room, m.id, 'join_approved', { team: who.team, player: who.player, roster: !!who.claim });
+  return who;
 }
 // Something for one member's own page (every tab of theirs).
 function emitToMember(room, playerId, event, payload) {
@@ -4203,12 +4215,24 @@ io.on('connection', (socket) => {
       });
     }
 
-    // In a tournament room a player is a seat, and this browser may share one
-    // with another of theirs (see "seats" in store.js): from here on
+    // This browser may share a player with another of the same person's (see
+    // "one name, one person" in store.js): from here on
     // `payload.playerId` is the member it plays as, `deviceId` the browser.
     const deviceId = payload?.playerId;
-    const seated = role === 'player' && !!payload && !!room.tournamentCode && !room.settings.shootout && !room.correctionOf;
-    if (seated) payload.playerId = store.deviceSeatId(room, deviceId);
+    if (role === 'player' && payload) {
+      payload.playerId = store.deviceSeatId(room, deviceId);
+      // Still waiting for someone to confirm they are a player who is here (see
+      // "one name, one person" in store.js): a reload asks the same thing again.
+      const asked = room.members.get(deviceId);
+      if (asked?.role === 'pending' && asked.wants && normKey(payload.name) === normKey(asked.wants.name)) {
+        payload.sameAs = true;
+        if (asked.wants.claim) {
+          payload.guest = undefined;
+          payload.rosterTeam = payload.team = asked.wants.claim.team;
+          payload.rosterPlayer = asked.wants.claim.player;
+        }
+      }
+    }
 
     // "Require team name": players must identify their team before the room
     // admits them. Staff and spectators are exempt, and a member who already
@@ -4294,22 +4318,6 @@ io.on('connection', (socket) => {
       // They're that roster player from here on, whatever name this browser or
       // their account had: nobody should have to wait for the moderator to see it.
       if (claim) joinName = claim.player;
-      // One seat per roster player: a second browser saying it is someone
-      // already here plays as them, with no questions asked. A browser that
-      // shared a seat and now says it is someone else goes back to its own.
-      if (seated && claim) {
-        const holder = store.seatHolder(room, claim);
-        if (holder && holder.id !== payload.playerId) {
-          payload.playerId = takeSeat(room, deviceId, holder);
-        } else if (!holder && payload.playerId !== deviceId) {
-          store.leaveSeat(room, deviceId);
-          payload.playerId = deviceId;
-        }
-      } else if (seated && !rosterRequired(room, tteams) && !room.members.has(payload.playerId)) {
-        // No roster to pick from: the same name on the same team is the same player.
-        const holder = store.seatHolderByName(room, joinTeam, joinName);
-        if (holder) payload.playerId = takeSeat(room, deviceId, holder);
-      }
       // Nobody plays in a tournament room without being on its roster: anyone
       // else asks the moderator, and watches until they're added (or not).
       if (!claim && rosterRequired(room, tteams)) {
@@ -4331,6 +4339,47 @@ io.on('connection', (socket) => {
         rosterPlayer = undefined;
       }
     }
+    // One name, one person (see store.js). Nothing between here and joinRoom
+    // waits, so two people asking at once can't both get the name.
+    let wants = null;
+    if (role === 'player') {
+      const had = room.members.get(payload?.playerId);
+      const hadName = had?.role === 'player' ? store.displayName(had) : null;
+      const newName = hadName && joinName && normKey(joinName) !== normKey(hadName) && normKey(joinName) !== normKey(had.name);
+      if (payload?.playerId !== deviceId && (newName || (claim && had?.claim
+          && (claim.team !== had.claim.team || claim.player !== had.claim.player)))) {
+        // This browser shared a player with another, and now says it's someone else.
+        store.leaveSeat(room, deviceId);
+        payload.playerId = deviceId;
+      } else if (newName && store.namesFixed(room)) {
+        joinName = hadName;   // their points are under the name they have
+      }
+      const taken = store.nameTaken(room, { deviceId, memberId: payload?.playerId, name: joinName, team: joinTeam, claim });
+      if (taken) {
+        const theirs = !!deviceId && (store.samePerson(room, deviceId, taken.id)
+          || (!!joinAccount && joinAccount.id === taken.accountId));
+        if (theirs) {
+          store.markSamePerson(room, taken.id, deviceId);
+          if (taken.holder) payload.playerId = takeSeat(room, deviceId, taken.holder);
+        } else if (payload?.sameAs === true && deviceId) {
+          wants = { id: taken.id, name: String(claim?.player || joinName).trim().slice(0, 60), claim };
+          role = 'pending';
+          rosterTeam = rosterPlayer = undefined;
+          // Never through a player this browser shares: it asks as itself.
+          store.leaveSeat(room, deviceId);
+          payload.playerId = deviceId;
+        } else {
+          return ack?.({
+            error: 'name_taken', name: String(claim?.player || joinName).trim().slice(0, 60),
+            connected: taken.holder?.connected === true
+          });
+        }
+      } else {
+        store.releaseGuess(room, joinName);
+      }
+    }
+    // The player it shares, if any: this device's account doesn't replace theirs.
+    const sharedAccount = room.members.get(payload?.playerId)?.accountId;
     const member = store.joinRoom(room, {
       playerId: payload?.playerId,
       name: joinName,
@@ -4340,7 +4389,8 @@ io.on('connection', (socket) => {
       rosterPlayer
     });
     if (role === 'player') {
-      member.accountId = joinAccount?.id || null;
+      delete member.wants;
+      member.accountId = joinAccount?.id || (member.id !== deviceId && sharedAccount) || null;
       if (claim) member.claim = claim;
       else if (payload?.guest || payload?.rosterPlayer) member.claim = null;
       store.refreshWaiting(room);
@@ -4348,6 +4398,7 @@ io.on('connection', (socket) => {
     if (role === 'pending') {
       member.accountId = accounts.accountForSession(payload?.sessionToken)?.id || null;
       member.claim = null;
+      if (wants) member.wants = wants; else delete member.wants;
       member.rosterTeam = member.rosterPlayer = null;
       room.queue = room.queue.filter((q) => q.playerId !== member.id);
       store.syncPhase(room);
@@ -4356,7 +4407,7 @@ io.on('connection', (socket) => {
         member.requestedAt = Date.now();
         // The tossup they turned up on: if they're let in, they come in there.
         if (store.seatGateOn(room)) member.arrivedQ = store.arrivalQuestion(room);
-        emitToStaff(room.code, 'join_request', { playerId: member.id, name: member.name, team: member.team });
+        emitToStaff(room.code, 'join_request', { playerId: member.id, name: member.name, team: member.team, sameAs: !!wants });
       }
     }
 
@@ -4394,6 +4445,7 @@ io.on('connection', (socket) => {
       // ...and anyone on a playing team the game's roster didn't have is put on it.
       try { store.seatPlayers(room); } catch { /* best-effort */ }
     }
+    if (role === 'player') store.ownName(room, member);
 
     // Whether this staff socket may receive packet-bearing payloads (the
     // shared MODAQ game): same account gate as the packet REST endpoints.
@@ -4638,6 +4690,14 @@ io.on('connection', (socket) => {
         if (res.ok) emitState(room);
         return ack?.(res);
       }
+      // ...and what the tossup asks for ("This poet").
+      case 'player_identifier': {
+        const res = payload.show === true
+          ? store.showPlayerIdentifier(room, payload.question, payload.text)
+          : (store.hidePlayerIdentifier(room), { ok: true });
+        if (res.ok) emitState(room);
+        return ack?.(res);
+      }
       case 'set_roster_teams':
         store.setRosterTeams(room, payload.teams || []);
         break;
@@ -4662,6 +4722,12 @@ io.on('connection', (socket) => {
       case 'approve_join': {
         const m = room.members.get(payload?.playerId);
         if (!m || m.role !== 'pending') return ack?.({ error: 'no_request' });
+        // They say they're a player who is already here, on another device.
+        if (m.wants) {
+          if (payload.same !== true) return ack?.({ error: 'name_taken' });
+          const who = letInAsSame(room, m);
+          return ack?.({ ok: true, team: who.team, player: who.player, added: false, playing: false, same: true });
+        }
         const tteams = await tournamentTeamsFor(room);
         const team = findRosterTeam(room, tteams, payload?.team || m.team);
         if (!team) return ack?.({ error: 'no_team' });
@@ -4674,6 +4740,9 @@ io.on('connection', (socket) => {
         // joins that player instead of becoming a second one.
         const holder = listed ? store.seatHolder(room, { team, player: name }) : null;
         if (holder && holder.id !== m.id) {
+          // Only when the moderator says so: two people can ask under one name.
+          if (payload.same !== true) return ack?.({ error: 'name_taken' });
+          store.markSamePerson(room, holder.id, m.id);
           const acct = m.accountId ? accounts.getAccount(m.accountId) : null;
           if (acct && room.tournamentCode) accounts.setRosterPick(acct, room.tournamentCode, { team, player: name });
           const device = m.id;
@@ -4709,8 +4778,9 @@ io.on('connection', (socket) => {
       }
       case 'deny_join': {
         const id = payload?.playerId;
+        const reason = room.members.get(id)?.wants ? 'not_same' : 'join_denied';
         if (!store.denyJoin(room, id, store.memberName(room, ctx.playerId))) return ack?.({ error: 'no_request' });
-        kickPlayer(room, id, 'join_denied');
+        kickPlayer(room, id, reason);
         emitState(room);
         return ack?.({ ok: true });
       }
@@ -4969,6 +5039,7 @@ io.on('connection', (socket) => {
           // Another packet: a note still up belongs to the last one.
           if (room.packetLists && JSON.stringify(room.packetLists.questions) !== JSON.stringify(payload.questions)) {
             store.hidePlayerNote(room);
+            store.hidePlayerIdentifier(room);
           }
           room.packetLists = { categories: payload.categories, answers: payload.answers, questions: payload.questions };
         }
@@ -5432,6 +5503,23 @@ io.on('connection', (socket) => {
     kickPlayer(room, playerId, 'left');
     try { store.refreshShootoutRoster(room); } catch { /* best-effort */ }
     emitState(room);
+    ack?.({ ok: true });
+  });
+
+  // The player whose name another device asked for says whether it's theirs.
+  on('same_person', (payload, ack) => {
+    const ctx = sock.get(socket.id);
+    const room = ctx && store.getRoom(ctx.roomCode);
+    const m = room?.members.get(payload?.playerId);
+    if (!m?.wants || m.role !== 'pending' || m.wants.id !== ctx.playerId
+        || room.members.get(ctx.playerId)?.role !== 'player') return ack?.({ error: 'no_request' });
+    if (payload.yes === true) {
+      letInAsSame(room, m);
+    } else {
+      store.denyJoin(room, m.id, store.memberName(room, ctx.playerId));
+      kickPlayer(room, m.id, 'not_same');
+      emitState(room);
+    }
     ack?.({ ok: true });
   });
 

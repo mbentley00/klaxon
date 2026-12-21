@@ -66,7 +66,7 @@
         <button id="gate-mod" class="ghost">Moderator? Sign in to read</button>
         <button id="gate-request" class="ghost hidden">Request access to moderate</button>
       </div>
-      <p id="gate-msg" class="msg"></p>
+      <p id="gate-msg" class="msg"></p><button id="gate-same" class="ghost hidden" type="button">That's me, on another device</button>
     </div>
   </div>
 
@@ -82,6 +82,7 @@
       <span id="pending-text">Waiting for the moderator to add you.</span>
       <button id="pending-pick" class="tiny" type="button">I'm on the roster</button>
     </div>
+    <div id="same-banner" class="spectator-banner hidden" role="alert"></div>
     <div id="spectator-banner" class="spectator-banner hidden" role="status">
       <span>You're watching.</span>
       <button id="spectator-join" class="tiny" type="button">Join as a player</button>
@@ -176,6 +177,7 @@
         <div id="buzz-feedback" class="feedback"></div>
         <!-- The tossup's note to players, once the moderator shows it. Under the
              buzzer, so it never moves it. -->
+        <div id="player-identifier" class="player-note" role="status"></div>
         <div id="player-note" class="player-note" role="status"></div>
         <!-- Flag the question being read for errata, when the tournament lets
              players (see renderErrata). The write-up comes when the round ends. -->

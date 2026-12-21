@@ -107,6 +107,7 @@ $('#create-form').addEventListener('submit', async (e) => {
       listed: $('#opt-listed').checked,
       chat: $('#opt-chat').checked,
       playerNotes: modaq && !sheet && $('#opt-player-notes').checked,
+      playerIdentifiers: modaq && !sheet && $('#opt-player-identifiers').checked,
       powerMargin: modaq && !sheet && $('#opt-power-margin').checked,
       // A shootout's leaderboard is its own evening total (shootoutCarry).
       eveningTotals: modaq && !shootout && $('#opt-evening').checked

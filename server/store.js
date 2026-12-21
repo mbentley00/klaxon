@@ -98,6 +98,10 @@ const serializeRoom = (r) => ({
   gameTeamsSet: r.gameTeamsSet === true,
   lineupActive: r.lineupActive || null,
   sitOut: r.sitOut || [],
+  // Which browsers are one person's, and whose each name on a shootout's board
+  // is (see "one name, one person").
+  sameDevices: r.sameDevices || null,
+  nameOwners: r.nameOwners || null,
   chat: r.chat || [],
   // A festivus room's audio/visual packets as scored (see festivus.js).
   grids: r.grids || null
@@ -201,6 +205,7 @@ export function hydrate({ tournaments: tournamentRecords = [], rooms: roomRecord
       showQuestions: t.showQuestions === true,
       playerErrata: t.playerErrata === true,
       playerNotes: t.playerNotes === true,
+      playerIdentifiers: t.playerIdentifiers === true,
       powerMargin: t.powerMargin === true,
       buzzRank: t.buzzRank === true,
       gameday: t.gameday === true,
@@ -309,6 +314,8 @@ export function createRoom({ name, tournamentCode = null, settings = {} }) {
       // Players see a tossup's note to players, once the moderator shows it.
       // A tournament's rooms follow the tournament instead (see playerNotesOn).
       playerNotes: eff.playerNotes === true,
+      // ...and what a tossup asks for ("This poet"). Same rule.
+      playerIdentifiers: eff.playerIdentifiers === true,
       // A correct answer pops up with how far out of power it was. Same rule.
       powerMargin: eff.powerMargin === true,
       // The room has a chat. Its own choice now (off unless asked for); a
@@ -385,7 +392,7 @@ export function bucketForRoom(room) {
 }
 
 export function createTournament({ name, schedule = [], defaults = {}, format = {}, requireReaderAccounts = false, date = '', listed = false, playerScoresheet = true, scoresheetCategories = false, buzzPoints = false, playtest = false,
-  showQuestions = false, questionLag = DEFAULT_QUESTION_LAG, playerErrata = false, playerNotes = false, powerMargin = false, buzzRank = false, gameday = false }) {
+  showQuestions = false, questionLag = DEFAULT_QUESTION_LAG, playerErrata = false, playerNotes = false, playerIdentifiers = false, powerMargin = false, buzzRank = false, gameday = false }) {
   let code;
   do { code = roomCode(5); } while (tournaments.has(code));
   const t = {
@@ -440,6 +447,9 @@ export function createTournament({ name, schedule = [], defaults = {}, format = 
     // Players see a tossup's note to players while it's read, once the
     // moderator shows it (see playerNotesOn). Off by default.
     playerNotes: playerNotes === true,
+    // Players see what a tossup asks for ("This poet") while it's read, once
+    // the moderator shows it (see playerIdentifiersOn). Off by default.
+    playerIdentifiers: playerIdentifiers === true,
     // A correct answer's pop-up says how many words out of power (or
     // superpower) the buzz was (see powerMarginOn). Off by default.
     powerMargin: powerMargin === true,
@@ -802,7 +812,7 @@ export function setOwnTeam(room, playerId, team) {
   if (recent.length && now - recent[recent.length - 1] < TEAM_SWITCH_GAP_MS) return { error: 'too_fast' };
   if (recent.length >= TEAM_SWITCH_MAX) return { error: 'too_many' };
   member.teamSwitches = [...recent, now];
-  const norm = (v) => String(v ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const norm = normTeam;
   if (norm(effectiveTeam(member)) !== norm(name)) member.isCaptain = false;
   if (member.rosterTeam && norm(member.rosterTeam) !== norm(name)) {
     member.pendingTeam = name || null;
@@ -905,12 +915,50 @@ export function showPlayerNote(room, question, text) {
 export function hidePlayerNote(room) {
   room.playerNote = null;
 }
+// --- what a tossup asks for --------------------------------------------------
+// "This poet", "These particles": the first identifier in the tossup, kept on
+// the players' screens while it's read. MODAQ's page finds it (src/parser/
+// TossupIdentifier.ts there), never from a note or past the opening, and the
+// moderator presses Show on each one. Same rules as the notes otherwise.
+export function setPlayerIdentifiers(tournament, enabled) {
+  tournament.playerIdentifiers = enabled === true;
+  persistTournament(tournament);
+  return tournament.playerIdentifiers;
+}
+export function playerIdentifiersOn(room) {
+  if (!room?.settings.modaqMode || room.settings.scoreSheet) return false;
+  const t = room.tournamentCode ? tournaments.get(room.tournamentCode) : null;
+  return t ? t.playerIdentifiers === true : room.settings.playerIdentifiers === true;
+}
+// "This" or "These" and a few words, nothing more: whatever sent it, a clue
+// or a note can't go out under this name.
+const IDENTIFIER = /^(?:This|These) [\p{L}\p{N}][\p{L}\p{N}\-.'’ ]{0,58}$/u;
+export function showPlayerIdentifier(room, question, text) {
+  if (!playerIdentifiersOn(room)) return { error: 'disabled' };
+  const n = Math.floor(Number(question));
+  const said = typeof text === 'string' ? text.replace(/\s+/g, ' ').trim() : '';
+  if (!(n >= 1) || !IDENTIFIER.test(said) || said.split(' ').length > 6) return { error: 'bad_identifier' };
+  if (MODERATOR_NOTE.test(said) || /\bnotes?\b/i.test(said)) return { error: 'moderator_note' };
+  room.playerIdentifier = { question: n, text: said };
+  return { ok: true };
+}
+export function hidePlayerIdentifier(room) {
+  room.playerIdentifier = null;
+}
+export function livePlayerIdentifier(room) {
+  const shown = room.playerIdentifier;
+  if (!shown || !playerIdentifiersOn(room)) return null;
+  if (shown.question !== (room.modaqQuestion || 0) || room.tossupOver || bonusTeam(room)) return null;
+  return { question: shown.question, text: shown.text };
+}
+
 // MODAQ's game, on every update: a note goes with its question, and a tossup
 // that was answered, or that every team missed, is over. (An undo brings the
 // note back.)
 export function playerNoteFromGame(room, match) {
   const question = room.modaqQuestion || 0;
   if (room.playerNote && room.playerNote.question !== question) room.playerNote = null;
+  if (room.playerIdentifier && room.playerIdentifier.question !== question) room.playerIdentifier = null;
   const q = Array.isArray(match?.match_questions)
     ? match.match_questions.find((x) => Number(x?.question_number) === question) : null;
   const got = (Array.isArray(q?.buzzes) ? q.buzzes : []).some((b) => Number(b?.result?.value) > 0);
@@ -1130,6 +1178,10 @@ export function joinRoom(room, { playerId, name, role, team, rosterTeam, rosterP
     if (name && name.slice(0, 40) !== member.name) {
       member.name = name.slice(0, 40);
       member.knownAs = null;      // a new name of their own beats the old game's
+      // ...and a link to someone else's: a player who became Tai stayed "Yuri".
+      if (member.rosterPlayer && !rosterPlayer && normTeam(member.rosterPlayer) !== normTeam(name)) {
+        member.rosterTeam = member.rosterPlayer = null;
+      }
     }
     if (team !== undefined) member.team = team ? String(team).slice(0, 100) : null;
     member.role = normRole; // reflect (re)authorized role on reconnect
@@ -1437,7 +1489,12 @@ export function setRosterFromGameTeams(room, teams) {
 // buzzer is off and their screen says why, until a New Game brings their team
 // in. Only a positive match counts — a player of THIS game who typed their
 // team a little differently is never locked out.
-const normTeam = (s) => String(s ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+// Letters of any script: with only a-z kept, every name written in Chinese
+// came to '' and two players on a team were one seat. Accents don't count.
+export const normTeam = (s) => {
+  const v = String(s ?? '').normalize('NFKD').replace(/[\u{300}-\u{36f}]/gu, '').toLowerCase();
+  return v.replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim() || v.trim();
+};
 
 // The tournament's teams, as index.js last read them (see tournamentTeamsFor).
 export function setTournamentTeams(room, teams) {
@@ -1526,15 +1583,98 @@ export function seatHolder(room, claim) {
     || null;
 }
 
-// With no roster to pick from, the same name on the same team is the same player.
-export function seatHolderByName(room, team, name) {
-  const t = normTeam(team), n = normTeam(name);
-  if (!t || !n || n === 'player') return null;
-  for (const m of room.members.values()) {
-    if (m.role !== 'player') continue;
-    if (normTeam(effectiveTeam(m)) === t && normTeam(displayName(m)) === n) return m;
+// --- one name, one person -----------------------------------------------------
+// Two people must never be the same player: their buzzes and points would be
+// one person's. Asking for a name someone else has here is refused, and a
+// second device gets in as that player only when it is known to be theirs: the
+// same account, or the player (on the first device) or the moderator said so.
+
+// Which browsers have been vouched for as one person's. Kept with the
+// tournament, so it holds in all its rooms, and after a restart.
+const personHome = (room) => (room.tournamentCode && tournaments.get(room.tournamentCode)) || room;
+export function samePerson(room, a, b) {
+  if (!a || !b) return false;
+  const same = personHome(room).sameDevices || {};
+  return a === b || (Object.hasOwn(same, a) ? same[a] : a) === (Object.hasOwn(same, b) ? same[b] : b);
+}
+export function markSamePerson(room, a, b) {
+  if (!a || !b || samePerson(room, a, b)) return;
+  const home = personHome(room);
+  const same = (home.sameDevices ||= {});
+  const to = Object.hasOwn(same, a) ? same[a] : a, from = Object.hasOwn(same, b) ? same[b] : b;
+  for (const id of Object.keys(same)) if (same[id] === from) same[id] = to;
+  same[a] = same[b] = same[from] = to;
+  if (home === room) persistRooms(room); else persistTournament(home);
+}
+
+// Who already has the name this browser wants, if it's anyone but itself:
+// { holder, id, accountId }. `holder` is null when they aren't in the room but
+// a shootout's board has points under the name that are theirs.
+export function nameTaken(room, { deviceId, memberId, name, team, claim }) {
+  const n = normTeam(claim?.player || name);
+  if (!n || n === 'player') return null;   // "Player": no name given
+  const others = [...room.members.values()].filter((m) => m.role === 'player' && m.id !== memberId);
+  let holder = null;
+  if (claim) {
+    holder = others.find((m) => m.rosterTeam === claim.team && m.rosterPlayer === claim.player)
+      || others.find((m) => m.claim?.team === claim.team && m.claim?.player === claim.player) || null;
   }
-  return null;
+  if (!holder) {
+    const t = normTeam(claim?.team || team);
+    holder = others.find((m) => {
+      if (!room.settings.shootout) {
+        const theirs = normTeam(effectiveTeam(m));
+        if (t && theirs && t !== theirs) return false;   // a namesake on another team
+      }
+      // A link guessed from a first name doesn't hold the full name against
+      // the person whose name it is (see releaseGuess).
+      return normTeam(m.name) === n || (!m.linkGuess && normTeam(displayName(m)) === n);
+    }) || null;
+  }
+  if (holder) return { holder, id: holder.id, accountId: holder.accountId || null };
+  const owner = room.settings.shootout && room.nameOwners && Object.hasOwn(room.nameOwners, n) ? room.nameOwners[n] : null;
+  return owner && owner.id !== deviceId && owner.id !== memberId
+    ? { holder: null, id: owner.id, accountId: owner.accountId || null } : null;
+}
+
+// "Matt" was taken for the roster's Matt Smith, and here is Matt Smith.
+export function releaseGuess(room, name) {
+  const n = normTeam(name);
+  for (const m of room.members.values()) {
+    if (!m.linkGuess || !n || normTeam(m.rosterPlayer) !== n || normTeam(m.name) === n) continue;
+    m.rosterTeam = m.rosterPlayer = null;
+    m.linkGuess = false;
+  }
+  refreshQueueNames(room);
+}
+
+// A shootout's points are kept by name, so the name stays with whoever took
+// it, gone from the room or not (until the leaderboard is reset).
+export function ownName(room, m) {
+  if (!room.settings.shootout) return;
+  const n = normTeam(displayName(m));
+  if (!n || n === 'player') return;
+  const owners = (room.nameOwners ||= {});
+  const was = Object.hasOwn(owners, n) ? owners[n] : null;
+  if (was?.id === m.id && was.accountId === (m.accountId || null)) return;
+  // A name they had before and never scored under is free again.
+  for (const k of Object.keys(owners)) if (k !== n && owners[k].id === m.id) delete owners[k];
+  owners[n] = { id: m.id, accountId: m.accountId || null };
+  persistRooms(room);
+}
+
+// Points are being kept under the names people have: nobody changes theirs.
+export const namesFixed = (room) => !!room.settings.shootout && (!!room.scoresheet
+  || Object.keys(room.shootout?.banked || {}).length > 0
+  || Object.keys(room.shootout?.byPacket || {}).length > 0);
+
+// The two devices are one person's. (The page of the one asking joins again
+// when told, and is let in as the player.) Returns who they are.
+export function confirmSamePerson(room, m) {
+  const wants = m?.role === 'pending' ? m.wants : null;
+  if (!wants) return null;
+  markSamePerson(room, wants.id, m.id);
+  return { player: wants.name, team: wants.claim?.team || m.team || null, claim: wants.claim || null };
 }
 
 // A browser's own member, given up for the seat it now shares. A buzz it made
@@ -1577,6 +1717,7 @@ export function startSeats(room, teams) {
   room.lineupActive = null;
   room.modaqQuestion = 0;
   room.playerNote = null;
+  room.playerIdentifier = null;
   for (const m of room.members.values()) { delete m.enterFrom; delete m.arrivedQ; }
   // Browsers whose shared player has left the room.
   for (const [device, id] of room.deviceSeat || []) if (!room.members.has(id)) room.deviceSeat.delete(device);
@@ -1690,7 +1831,7 @@ export function seatPlayers(room) {
 // name to a buzzer would be worse than leaving it blank.
 export function autoLinkRosterPlayers(room) {
   if (!room.roster) return 0;
-  const norm = (v) => String(v ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const norm = normTeam;
   const taken = new Set();
   for (const m of room.members.values()) {
     if (m.rosterTeam && m.rosterPlayer) taken.add(`${m.rosterTeam}\u0000${m.rosterPlayer}`);
@@ -1716,7 +1857,8 @@ export function autoLinkRosterPlayers(room) {
       linked++;
     }
   }
-  for (const member of room.members.values()) {
+  // Whole names before guesses from a first name, whoever arrived first.
+  for (const guessing of [false, true]) for (const member of room.members.values()) {
     // (Someone who picked themselves off the roster is that player or nobody
     // here: between rounds the room still has the last game's teams, and Darren
     // Kellis, early for the next game, was linked to its Darren Petrosino.)
@@ -1727,7 +1869,9 @@ export function autoLinkRosterPlayers(room) {
     const memberTeam = norm(member.team);
     // Prefer an exact full-name match, and prefer one on the team they typed.
     let matches = pool.filter((c) => norm(c.player) === typed);
-    if (matches.length === 0) {
+    const guess = matches.length === 0;
+    if (guess && !guessing) continue;
+    if (guess) {
       const first = typed.split(' ')[0];
       const last = typed.split(' ').slice(1).pop() || '';
       matches = pool.filter((c) => {
@@ -1746,6 +1890,7 @@ export function autoLinkRosterPlayers(room) {
     if (matches.length !== 1) continue;   // ambiguous: leave it to the moderator
     const match = matches[0];
     if (assignRosterPlayer(room, member.id, match.team, match.player)) {
+      member.linkGuess = guess;
       pool.splice(pool.indexOf(match), 1);
       linked++;
     }
@@ -1771,7 +1916,7 @@ export function setMemberTeam(room, playerId, team) {
     member.assignedTeam = null;
     member.isCaptain = false;         // a captain has to be on a team
   } else {
-    const norm = (v) => String(v ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    const norm = normTeam;
     // Compare against the team they COUNT as being on, not just a previous
     // assignment: confirming what they already were keeps them captain.
     if (norm(effectiveTeam(member)) !== norm(name)) member.isCaptain = false;
@@ -1796,7 +1941,7 @@ export function setCaptain(room, playerId, isCaptain) {
     persistRooms(room);
     return { ok: true };
   }
-  const norm = (v) => String(v ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const norm = normTeam;
   const team = norm(effectiveTeam(member));
   if (team === '') return { error: 'no_team' };
   for (const other of room.members.values()) {
@@ -1810,7 +1955,7 @@ export function setCaptain(room, playerId, isCaptain) {
 
 // Is there a captain for this team? (The pick/ban warns when there isn't.)
 export function captainFor(room, teamName) {
-  const norm = (v) => String(v ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const norm = normTeam;
   const want = norm(teamName);
   for (const member of room.members.values()) {
     if (member.isCaptain && norm(effectiveTeam(member)) === want) return member;
@@ -1853,9 +1998,12 @@ export function assignRosterPlayer(room, playerId, team, player) {
       other.rosterTeam = null;
       other.rosterPlayer = null;
     }
+    // ...or go on being shown as them from their own pick.
+    if (other !== member && other.claim?.team === t.name && other.claim?.player === player) other.claim = null;
   }
   member.rosterTeam = t.name;
   member.rosterPlayer = player;
+  member.linkGuess = false;
   refreshQueueNames(room);
   pushLog(room, { type: 'assign_roster_player', playerId, team: t.name, player });
   return true;
@@ -2386,6 +2534,7 @@ export function setOptions(room, opts = {}) {
   if (typeof opts.shootoutAutoAdd === 'boolean') room.settings.shootoutAutoAdd = opts.shootoutAutoAdd;
   if (typeof opts.eveningTotals === 'boolean') room.settings.eveningTotals = opts.eveningTotals;
   if (typeof opts.playerNotes === 'boolean') room.settings.playerNotes = opts.playerNotes;
+  if (typeof opts.playerIdentifiers === 'boolean') room.settings.playerIdentifiers = opts.playerIdentifiers;
   if (typeof opts.powerMargin === 'boolean') room.settings.powerMargin = opts.powerMargin;
   if (typeof opts.chat === 'boolean') room.settings.chat = opts.chat;
   if (typeof opts.shootout === 'boolean') {
@@ -2681,6 +2830,9 @@ export function publicState(room) {
     // Whether the room shows notes to players, and the one to show now.
     playerNotes: playerNotesOn(room),
     playerNote: livePlayerNote(room),
+    // The same for what the tossup asks for ("This poet").
+    playerIdentifiers: playerIdentifiersOn(room),
+    playerIdentifier: livePlayerIdentifier(room),
     teamsHere: teamsHere(room),
     festivus: fv ? { ...fv, now: fv.now ? { ...fv.now, scores: undefined } : null } : null,
     // The tail of it: the whole log would ride in every broadcast, and a buzz
@@ -2710,6 +2862,9 @@ export function publicState(room) {
       offRoster: m.offRoster === true,
       // Asked to join off the roster, waiting on a moderator (role 'pending').
       requestedAt: m.role === 'pending' ? m.requestedAt || m.joinedAt || null : undefined,
+      // Says they are a player who is already here, on another device: `id` is
+      // that player (who can confirm it, as the moderator can).
+      sameAs: m.role === 'pending' && m.wants ? { id: m.wants.id, name: m.wants.name } : undefined,
       waiting: waitingForNextGame(room, m),
       // Where they stand in the game being read (see seatState), the tossup
       // someone on the way in arrived on, and how many browsers they're on.
@@ -2832,6 +2987,8 @@ export function setShootoutCurrent(room, packetId) {
 // The moderator wipes the leaderboard and starts the evening again.
 export function resetShootout(room) {
   shootout.reset(room);
+  // The names of people who have gone are free again.
+  for (const [n, o] of Object.entries(room.nameOwners || {})) if (!room.members.has(o.id)) delete room.nameOwners[n];
   persistRooms(room);
   return shootout.board(room, shootout.currentScores(room.scoresheet), room.shootoutSession?.current ?? null,
     [...room.members.values()].filter((m) => m.role === 'player').map((m) => displayName(m)));
@@ -2938,7 +3095,7 @@ const OPTION_LABELS = {
   queueMode: 'buzzer queue', allowWithdraw: 'withdrawals', autoClear: 'auto-clear',
   typedAnswers: 'typed answers', lockedAnswers: 'committed answers',
   requireTeam: 'team required', playerAlerts: 'player alerts',
-  playerNotes: 'notes to players', powerMargin: 'words in or out of power',
+  playerNotes: 'notes to players', playerIdentifiers: 'what a tossup asks for', powerMargin: 'words in or out of power',
   modaqMode: 'MODAQ', modaqLite: 'MODAQ lite', shootout: 'shootout'
 };
 
@@ -3902,7 +4059,7 @@ export function massingerCanPick(room, member) {
   if (m.control === 'moderator') return 'moderator_only';
   if (!member || member.role !== 'player') return 'not_a_player';
   if (!member.rosterPlayer && !member.assignedTeam) return 'not_linked';
-  const norm = (v) => String(v ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const norm = normTeam;
   const team = norm(effectiveTeam(member));
   if (team === '' || team !== norm(m.teams[m.turn])) return 'not_your_turn';
   if (m.control === 'captain' && !member.isCaptain) return 'not_captain';

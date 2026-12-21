@@ -192,6 +192,14 @@ socket.on('kicked', (info) => {
     $('#gate-msg').className = 'msg bad';
     return;
   }
+  if (info?.reason === 'not_same') {
+    $('#stage').classList.add('hidden');
+    document.body.classList.remove('has-chat', 'has-sheet');
+    showGate('player');
+    $('#gate-msg').textContent = 'That name is someone else\'s here. Join under your own.';
+    $('#gate-msg').className = 'msg bad';
+    return;
+  }
   if (info?.reason === 'ended') {
     // Not a removal: the game is simply over. Say so where they are, and leave
     // the door shut — the room takes no more players.
@@ -437,6 +445,7 @@ function showGate(mode, staffRole) {
   const gate = $('#gate');
   gate.classList.remove('hidden');
   gate.dataset.mode = mode;
+  $('#gate-same').classList.add('hidden');
   if (staffRole) gate.dataset.staffRole = staffRole;
   $('#gate-name').value = recall('name') || '';
   $('#gate-team').value = recall('team') || '';
@@ -487,6 +496,26 @@ function rememberRecentRoom() {
 }
 
 // ---- join flow ----
+// Someone here already has that name. One name is one person's, so this
+// browser gets in under it only if it's theirs too: they say so on the other
+// device, or the moderator does.
+function nameTaken(resp, name, team, roster) {
+  forget('joined:' + code); forget('role:' + code);
+  state.role = null;
+  letScreenSleep();
+  $('#stage').classList.add('hidden');
+  document.body.classList.remove('has-chat', 'has-sheet');
+  showGate('player');
+  const picks = !!roster?.rosterPlayer;
+  $('#gate-msg').textContent = (resp.connected
+    ? `Someone is already in this room as ${resp.name}. ` : `${resp.name} is taken: someone in this room used it. `)
+    + (picks ? 'If you picked the wrong name, pick yours. If they did, tell the moderator.' : 'If that isn\'t you, use a different name.');
+  $('#gate-msg').className = 'msg bad';
+  const same = $('#gate-same');
+  same.classList.remove('hidden');
+  same.onclick = () => doJoin('player', name, team, { ...(roster || {}), sameAs: true });
+}
+
 function doJoin(role, name, team, roster) {
   // Waiting on the moderator: ask again as the same player (the server
   // decides whether they're on the roster yet).
@@ -499,6 +528,8 @@ function doJoin(role, name, team, roster) {
     rosterPlayer: roster?.rosterPlayer,
     // "I'm not on the roster": don't put them back on their saved pick.
     guest: roster?.guest || undefined,
+    // "That's me, on another device" (see name_taken below).
+    sameAs: roster?.sameAs || undefined,
     staffToken: isStaffRole(role) ? recall('staffToken:' + code) : undefined,
     // A logged-in account a director approved for this tournament is a
     // moderator credential too — no reader link needed. A logged-in player
@@ -509,6 +540,7 @@ function doJoin(role, name, team, roster) {
       // The reader may have switched "require team name" on since we last
       // looked (or since this browser last joined) — trust the refusal.
       if (resp?.error === 'team_required') roomInfo = { ...(roomInfo || {}), requireTeam: true };
+      if (resp?.error === 'name_taken') return nameTaken(resp, name, team, roster);
       showGate('player');
       $('#gate-msg').textContent = resp?.error === 'no_room'
         ? `No room ${code}. Check the code or ask for a new link.`
@@ -948,6 +980,7 @@ function applyState(s) {
   renderMyTeam(s);
   renderNextPacket(s);
   renderSpectator(s);
+  renderSameAs(s);
   renderEvening(s);
   announceBuzz(s);
   announceRuling(s);
@@ -2085,9 +2118,29 @@ function renderSpectator(s) {
   $('#pending-banner').classList.toggle('hidden', !pending);
   if (pending) {
     const me = (s.members || []).find((m) => m.id === state.me?.id);
-    $('#pending-text').textContent =
+    $('#pending-pick').textContent = me?.sameAs ? 'Use another name' : "I'm on the roster";
+    $('#pending-text').textContent = me?.sameAs
+      ? `Waiting for you to confirm on your other device, or for the moderator. Then you can buzz here as ${me.sameAs.name}.` :
       `Asked the moderator to add ${me?.name || state.me?.name || 'you'}${me?.team ? ` to ${me.team}` : ''}. You can buzz once they do.`;
   }
+}
+// Another device says it's this player: only they (or the moderator) let it in.
+function renderSameAs(s) {
+  const box = $('#same-banner');
+  const asking = state.role === 'player' && !s.ended
+    ? (s.members || []).filter((m) => m.sameAs && m.sameAs.id === state.me?.id) : [];
+  const key = asking.map((m) => m.id).join(',');
+  box.classList.toggle('hidden', !asking.length);
+  if (box.dataset.key === key) return;
+  box.dataset.key = key;
+  box.replaceChildren(...asking.slice(0, 1).flatMap((m) => {
+    const answer = (yes) => () => socket.emit('same_person', { playerId: m.id, yes });
+    const yes = el('button', { type: 'button', className: 'tiny ghost' }, "Yes, it's me");
+    const no = el('button', { type: 'button', className: 'tiny' }, 'No');
+    yes.onclick = answer(true);
+    no.onclick = answer(false);
+    return [el('span', {}, `Another device wants to join as you (${m.sameAs.name}). Is it yours?`), yes, no];
+  }));
 }
 // Waiting on the moderator, but they are on the roster after all.
 $('#pending-pick').addEventListener('click', () => {
@@ -2101,12 +2154,13 @@ $('#pending-pick').addEventListener('click', () => {
 // The moderator added them: they are that roster player from now on, here
 // and in every room of the tournament.
 socket.on('join_approved', (p) => {
-  if (!p?.player || !p?.team) return;
-  remember('name', p.player); remember('team', p.team);
-  const pick = { rosterTeam: p.team, rosterPlayer: p.player };
-  rememberRosterPick(pick);
-  doJoin('player', p.player, p.team, pick);
-  say(`You're in, as ${p.player} (${p.team}).`);
+  if (!p?.player) return;
+  remember('name', p.player); if (p.team) remember('team', p.team);
+  // (No roster to be on: a second device of someone in an ordinary room.)
+  const pick = p.team && p.roster !== false ? { rosterTeam: p.team, rosterPlayer: p.player } : undefined;
+  if (pick) rememberRosterPick(pick);
+  doJoin('player', p.player, p.team || undefined, pick);
+  say(`You're in, as ${p.player}${p.team ? ` (${p.team})` : ''}.`);
 });
 $('#spectator-join').addEventListener('click', () => {
   forget('joined:' + code); forget('role:' + code);
@@ -2121,20 +2175,22 @@ $('#spectator-join').addEventListener('click', () => {
 // "Description acceptable.", kept up while the tossup is read. The server sends
 // it only once the moderator has shown it, and takes it away with the tossup.
 function renderPlayerNote(s) {
-  const el = $('#player-note');
-  const text = s.playerNote?.text || '';
-  if (el && el.dataset.note !== text) {
+  const show = (el, text, labelText) => {
+    if (!el || el.dataset.note === text) return;
     el.dataset.note = text;
-    const label = Object.assign(document.createElement('span'), { className: 'player-note-label', textContent: 'Note ' });
+    const label = Object.assign(document.createElement('span'), { className: 'player-note-label', textContent: labelText + ' ' });
     el.replaceChildren(...(text ? [label, document.createTextNode(text)] : []));
-  }
+  };
+  // What the tossup asks for ("This poet"), on the same terms as the note.
+  show($('#player-identifier'), s.playerIdentifier?.text || '', 'Asks for');
+  show($('#player-note'), s.playerNote?.text || '', 'Note');
   renderPipNote();
 }
 // The popped-out buzzer has one line to spare: the note takes the room code's.
 function renderPipNote() {
   const line = pipWin?.document?.getElementById('pip-code');
   if (!line) return;
-  const text = state.snapshot?.playerNote?.text || '';
+  const text = [state.snapshot?.playerIdentifier?.text, state.snapshot?.playerNote?.text].filter(Boolean).join(' · ');
   line.className = text ? 'pip-note' : 'pip-code';
   line.textContent = text || `Room ${code}`;
   line.title = text;
@@ -3621,6 +3677,7 @@ function renderPhase(s) {
     label.className = 'phase big bonus';
   } else if (!q.length && state.role === 'player' && myTeamLocked(s)) {
     label.textContent = 'Your team has answered this tossup'; label.className = 'phase locked';
+  } else if (state.role === 'pending') { label.textContent = 'Waiting'; label.className = 'phase ready';
   } else if (!q.length) { label.textContent = 'Ready to Buzz'; label.className = 'phase ready'; }
   else if (teamGame(s)) {
     // A team game: one sentence, big, saying who is answering and for which

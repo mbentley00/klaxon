@@ -91,6 +91,7 @@ if (!(staffToken || sessionToken)) {
   $('#ro-chat').onchange = (e) => set({ chat: e.target.checked });
   $('#ro-listed').onchange = (e) => set({ listed: e.target.checked });
   $('#ro-notes').onchange = (e) => set({ playerNotes: e.target.checked });
+  $('#ro-identifiers').onchange = (e) => set({ playerIdentifiers: e.target.checked });
   $('#ro-power-margin').onchange = (e) => set({ powerMargin: e.target.checked });
   $('#ro-evening').onchange = (e) => set({ eveningTotals: e.target.checked });
 }
@@ -129,8 +130,9 @@ function render(s) {
   $('#ro-chat').checked = s.chatOn ?? !!st.shootout;
   // From MODAQ's packet, and the director's choice in a tournament.
   $('#ro-notes').checked = !!st.playerNotes;
+  $('#ro-identifiers').checked = !!st.playerIdentifiers;
   $('#ro-power-margin').checked = !!st.powerMargin;
-  for (const id of ['#ro-notes-row', '#ro-power-margin-row']) {
+  for (const id of ['#ro-notes-row', '#ro-identifiers-row', '#ro-power-margin-row']) {
     $(id).classList.toggle('hidden', !st.modaqMode || !!st.scoreSheet || !!s.tournamentCode);
   }
   $('#ro-listed').checked = !!(s.listed ?? st.listed);
