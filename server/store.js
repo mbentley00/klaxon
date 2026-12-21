@@ -1657,8 +1657,8 @@ export function ownName(room, m) {
   const owners = (room.nameOwners ||= {});
   const was = Object.hasOwn(owners, n) ? owners[n] : null;
   if (was?.id === m.id && was.accountId === (m.accountId || null)) return;
-  // A name they had before and never scored under is free again.
-  for (const k of Object.keys(owners)) if (k !== n && owners[k].id === m.id) delete owners[k];
+  // A name they had before is free again, unless points may be under it.
+  if (!namesFixed(room)) for (const k of Object.keys(owners)) if (k !== n && owners[k].id === m.id) delete owners[k];
   owners[n] = { id: m.id, accountId: m.accountId || null };
   persistRooms(room);
 }
