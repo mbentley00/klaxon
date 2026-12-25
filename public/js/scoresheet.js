@@ -66,7 +66,7 @@ socket.on('disconnect', () => { joined = false; pill('Offline · reconnecting', 
 socket.on('state', (s) => {
   roomState = s;
   renderJoinRequests($('#join-requests'), s, approveOrDeny);
-  if (view === 'setup') markHere();
+  if (view === 'setup') { syncHere(); markHere(); }
   if (view === 'game' && sheet) renderProtests();
 });
 socket.on('staff_revoked', () => deny('You are no longer staff in this room.'));
@@ -156,7 +156,7 @@ function sendGame() {
 
 // ---- setup ---------------------------------------------------------------
 const OTHER = '\u0000other';
-const norm = (v) => String(v ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+const norm = (v) => String(v ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 const teamPicks = [null, null];   // per side: { name, players, lineup:Set, typed }
 
 function showSetup() {
@@ -182,6 +182,8 @@ function showSetup() {
     $('#setup-scoring').classList.remove('hidden');
     setupScheme ||= schemePicker($('#setup-scheme'));
     setupScheme.set(recall('sheetScheme') || setup.format?.tossupScheme);
+    if (!rounds.length && !$('#setup-round-other').value) $('#setup-round-other').value = `Game ${played.size + 1}`;
+    if (!teamPicks[0] && !teamPicks[1]) teamsHere();
   }
   onRound();
 }
@@ -213,7 +215,81 @@ function onRound() {
 
 const pickTeam = (t) => ({ name: t.name, players: [...t.players], lineup: new Set(t.players.slice(0, 4)), typed: false });
 
+// A room of its own has no roster unless somebody gave it one: the teams are
+// the ones people joined with. Each side follows its team as players arrive,
+// until the moderator changes it (a player ticked or unticked stays that way).
+const ownTeams = () => !setup.tournament && !(setup.teams || []).length;
+const emptyTeam = () => ({ name: '', from: '', players: [], lineup: new Set(), called: new Set(), typed: true });
+const teamOf = (m) => String(m.effectiveTeam ?? m.assignedTeam ?? m.rosterTeam ?? m.team ?? '').trim();
+const herePlayers = () => (roomState?.members || []).filter((m) => m.role === 'player' && m.connected !== false);
+function teamsHere() {
+  if (!ownTeams()) return false;
+  let moved = false;
+  for (const side of [0, 1]) if (!teamPicks[side]) { teamPicks[side] = emptyTeam(); moved = true; }
+  const byTeam = new Map();
+  for (const m of herePlayers()) {
+    const team = teamOf(m);
+    if (!norm(team)) continue;
+    if (!byTeam.has(norm(team))) byTeam.set(norm(team), { name: team, players: [] });
+    byTeam.get(norm(team)).players.push(m.rosterPlayer || m.displayName || m.name);
+  }
+  const taken = new Set(teamPicks.map((p) => norm(p.from || p.name)).filter(Boolean));
+  for (const [key, t] of byTeam) {
+    if (taken.has(key)) continue;
+    const free = teamPicks.find((p) => !p.name && !p.from && !p.players.length);
+    if (!free) break;
+    free.name = free.from = t.name;
+    taken.add(key);
+    moved = true;
+  }
+  for (const pick of teamPicks) {
+    for (const p of byTeam.get(norm(pick.from || pick.name))?.players || []) {
+      const known = pick.players.find((x) => norm(x) === norm(p));
+      if (!known) { pick.players.push(p); moved = true; }
+      const who = known || p;
+      if (!pick.lineup.has(who) && !pick.called.has(who) && pick.lineup.size < 4) { pick.lineup.add(who); moved = true; }
+    }
+  }
+  return moved;
+}
+// Not while the moderator is typing in a team: the boxes are redrawn.
+function syncHere() {
+  if (document.activeElement?.matches('#setup-teams input[type=text]')) return;
+  if (teamsHere()) renderSetupTeams();
+}
+$('#setup-teams').addEventListener('focusout', () => setTimeout(() => { if (view === 'setup') syncHere(); }, 300));
+
+// People here with no team: the moderator says which side they're on.
+function renderNoTeam() {
+  const box = $('#setup-noteam');
+  const sides = teamPicks.map((p, i) => p?.name || `Team ${i + 1}`);
+  const who = setup.tournament ? [] : herePlayers().filter((m) => !norm(teamOf(m)));
+  box.classList.toggle('hidden', !who.length);
+  box.replaceChildren(
+    el('h2', { textContent: who.length === 1 ? '1 player has no team' : `${who.length} players have no team` }),
+    ...who.map((m) => el('div', { className: 'noteam-row' }, el('strong', { textContent: m.displayName || m.name }),
+      ...sides.map((team, i) => {
+        const b = el('button', { type: 'button', textContent: team });
+        b.onclick = () => {
+          if (teamPicks[i] && !teamPicks[i].name) teamPicks[i].name = teamPicks[i].from = team;
+          socket.emit('reader_action', { action: 'set_member_team', playerId: m.id, team: teamPicks[i]?.from || team });
+        };
+        return b;
+      }))));
+}
+
+// The bar's own line: who's playing whom, or what's still missing.
+function setupStatus() {
+  if (view !== 'setup') return;
+  const [a, b] = teamPicks;
+  const ready = a && b && (a.name || ownTeams()) && (b.name || ownTeams());
+  $('#setup-status').textContent = !ready ? 'Choose both teams.'
+    : !a.lineup.size || !b.lineup.size ? `Add players to ${!a.lineup.size ? (a.name || 'Team 1') : (b.name || 'Team 2')}.`
+      : `${a.lineup.size} v ${b.lineup.size} players`;
+}
+
 function renderSetupTeams() {
+  $('#setup-msg').textContent = '';
   const box = $('#setup-teams');
   box.replaceChildren(...[0, 1].map((side) => {
     const pick = teamPicks[side];
@@ -231,43 +307,65 @@ function renderSetupTeams() {
       teamPicks[side] = t ? pickTeam(t) : sel.value === OTHER ? { name: '', players: [], lineup: new Set(), typed: true } : null;
       renderSetupTeams();
     };
-    card.append(el('label', { className: 'field' }, 'Team', sel));
+    // Nothing to choose from: just the name.
+    const own = ownTeams();
+    if (!own) card.append(el('label', { className: 'field' }, 'Team', sel));
     if (!pick) return card;
     if (pick.typed) {
-      const name = el('input', { type: 'text', value: pick.name, placeholder: 'Team name', maxLength: 100 });
-      name.oninput = () => { pick.name = name.value.trim(); };
-      card.append(el('label', { className: 'field' }, 'Team name', name));
+      const name = el('input', { type: 'text', className: 'team-name', value: pick.name, placeholder: own ? `Team ${side + 1}` : 'Team name', maxLength: 100 });
+      name.oninput = () => { pick.name = name.value.trim(); setupStatus(); };
+      card.append(el('label', { className: 'field' }, own ? `Team ${side + 1}` : 'Team name', name));
     }
     card.append(el('div', { className: 'lineup-head' },
       el('span', { textContent: 'Starting lineup' }), el('span', { textContent: `${pick.lineup.size} playing` })));
+    const list = el('div', { className: 'lineup-list' });
+    card.append(list);
     for (const p of pick.players) {
       const box2 = el('input', { type: 'checkbox', checked: pick.lineup.has(p) });
       const row = el('label', { className: 'lineup-row' + (pick.lineup.has(p) ? ' on' : '') },
         box2, el('span', { className: 'who', textContent: p }), el('span', { className: 'note' }));
       row.dataset.player = p;
-      box2.onchange = () => { box2.checked ? pick.lineup.add(p) : pick.lineup.delete(p); renderSetupTeams(); };
-      card.append(row);
+      box2.onchange = () => { pick.called?.add(p); box2.checked ? pick.lineup.add(p) : pick.lineup.delete(p); renderSetupTeams(); };
+      list.append(row);
     }
-    const add = el('input', { type: 'text', placeholder: 'Add a player', maxLength: 60 });
+    const add = el('input', { type: 'text', placeholder: 'Add a player', maxLength: 200, enterKeyHint: 'done' });
     add.setAttribute('aria-label', `Add a player to ${pick.name || 'this team'}`);
     const addBtn = el('button', { type: 'button', textContent: 'Add' });
     const doAdd = () => {
-      const v = add.value.trim().replace(/\s+/g, ' ');
-      if (!v || pick.players.includes(v)) return;
-      pick.players.push(v);
-      if (pick.lineup.size < 4) pick.lineup.add(v);
+      // Several at once, with commas between
+      const names = add.value.split(/[,;\n]+/).map((x) => x.trim().replace(/\s+/g, ' ').slice(0, 60))
+        .filter((x, i, all) => x && !pick.players.includes(x) && all.indexOf(x) === i);
+      if (!names.length) return;
+      for (const v of names) {
+        pick.players.push(v);
+        if (pick.lineup.size < 4) pick.lineup.add(v);
+      }
       renderSetupTeams();
+      box.children[side].querySelector('.lineup-add input')?.focus();
     };
     addBtn.onclick = doAdd;
     add.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); doAdd(); } };
-    card.append(el('div', { className: 'row' }, add, addBtn));
+    card.append(el('div', { className: 'row lineup-add' }, add, addBtn));
     return card;
   }));
+  setupStatus();
   markHere();
 }
 
+// The phone's own share sheet where there is one, else the clipboard.
+$('#setup-invite').onclick = async () => {
+  const url = `${location.origin}/${code}`;
+  if (navigator.share) return void navigator.share({ url, title: `Klaxon room ${code}` }).catch(() => {});
+  try {
+    await navigator.clipboard.writeText(url);
+    $('#setup-invite').textContent = 'Copied';
+    setTimeout(() => { $('#setup-invite').textContent = 'Send player link'; }, 1400);
+  } catch { window.prompt('Player link', url); }
+};
+
 // Which of these players have a buzzer in the room right now.
 function markHere() {
+  renderNoTeam();
   const here = new Set();
   for (const m of roomState?.members || []) {
     if (m.role !== 'player' || m.connected === false) continue;
@@ -286,6 +384,7 @@ $('#setup-start').onclick = () => {
   let round = $('#setup-round').value;
   if (round === OTHER) round = $('#setup-round-other').value.trim();
   if (!round) return void (msg.textContent = 'Choose the round.');
+  if (ownTeams()) teamPicks.forEach((p, i) => { if (p && !p.name) p.name = `Team ${i + 1}`; });
   const [a, b] = teamPicks;
   if (!a?.name || !b?.name) return void (msg.textContent = 'Choose both teams.');
   if (norm(a.name) === norm(b.name)) return void (msg.textContent = 'Choose two different teams.');
@@ -307,6 +406,13 @@ $('#setup-start').onclick = () => {
   // A new game for the room: the players' scoresheet starts over, and the
   // teams go up so each buzzer is linked to its player.
   socket.emit('reader_action', { action: 'modaq_game', qbj: null });
+  // A team renamed here: its players go with it.
+  for (const t of [a, b]) {
+    if (!t.from || t.from === t.name) continue;
+    for (const m of herePlayers()) {
+      if (norm(teamOf(m)) === norm(t.from)) socket.emit('reader_action', { action: 'set_member_team', playerId: m.id, team: t.name });
+    }
+  }
   socket.emit('reader_action', { action: 'set_modaq_teams', teams: teams.map((t) => ({ name: t.name, players: t.players })) });
   sheet = next;
   showGame();
@@ -936,5 +1042,7 @@ $('#review-next').onclick = () => {
   sheet = null;
   socket.emit('reader_action', { action: 'sheet_state', sheet: null });
   socket.emit('reader_action', { action: 'modaq_game', qbj: null });
+  // "Game 1" is followed by "Game 2"
+  if (!setup.tournament) $('#setup-round-other').value = $('#setup-round-other').value.replace(/\d+$/, (n) => String(Number(n) + 1));
   showSetup();
 };

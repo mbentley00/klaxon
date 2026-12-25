@@ -234,6 +234,10 @@ function maybeAutoJoin() {
   if (staffRole && (recall('staffToken:' + code) || localStorage.getItem('bz_sessionToken'))) {
     const name = recall('name');
     if (name) return doJoin(staffRole, name);  // never default the name to "Reader"
+    // They made this room a moment ago: nothing to ask, the name is optional.
+    let justMade = null;
+    try { justMade = sessionStorage.getItem('bz_justMade'); sessionStorage.removeItem('bz_justMade'); } catch { /* ask */ }
+    if (justMade === code) return doJoin(staffRole);
     return showGate('staff', staffRole);       // ask the reader for their name first
   }
   if (recall('joined:' + code)) return autoRejoin();
@@ -3529,6 +3533,8 @@ function renderPlayers(s) {
     state.offlineIds = nowOffline;
   }
   $('#player-count').textContent = `(${players.length})`;
+  // On a phone, an empty room leads with its invite link (styles.css).
+  document.body.classList.toggle('no-players', isStaffRole(state.role) && players.length === 0);
   // A loud, separate badge so the reader can't miss that someone dropped.
   const alert = $('#offline-alert');
   if (staff && offline) {

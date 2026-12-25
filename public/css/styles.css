@@ -2040,3 +2040,22 @@ body.signin-wait main > :not(#signin-gate):not(#signin-checking) { display: none
 .scheme-values .hint { font-weight: 400; }
 .scheme-custom .msg { margin: 8px 0 0; }
 .scheme-custom .msg:empty { display: none; }
+
+/* Creating a room on a phone: each choice is a tile, and the button stays in
+   reach under the thumb. */
+@media (max-width: 600px) {
+  .create-page .create-form { padding: 14px 14px 0; box-shadow: none; }
+  .create-format { min-width: 0; margin: 0 0 12px; padding: 0; border: 0; }
+  .create-format legend { padding: 0 0 6px; font-weight: 700; }
+  .create-format .toggle { min-height: 52px; margin-top: 8px; padding: 8px 12px; border: 2px solid var(--soft); border-radius: 8px; line-height: 1.3; }
+  .create-format legend + .toggle { margin-top: 0; }
+  .create-format .toggle:has(input:checked) { border-color: var(--accent); background: var(--accent-bg); }
+  .create-format .toggle input { flex: none; width: 20px; height: 20px; }
+  .create-format .toggle .hint { display: block; }
+  .create-more > summary { min-height: 44px; line-height: 44px; }
+  .create-page .create-go { position: sticky; bottom: 0; z-index: 2; margin: 0 -14px; padding: 10px 14px max(10px, env(safe-area-inset-bottom));
+    border-top: 2px solid var(--line); border-radius: 0 0 var(--radius) var(--radius); background: var(--surface); }
+  .create-page .create-go button { flex: 1; min-height: 52px; font-size: 1.05rem; }
+  /* A reader's room with nobody in it yet: what's needed is the link. */
+  body.no-players .stage > #share-panel { order: -1; }
+}

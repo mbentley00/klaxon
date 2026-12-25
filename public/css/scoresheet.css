@@ -29,6 +29,16 @@ button.big, .btnlink.big { min-height: 48px; padding: 0 20px; font-size: 1.02rem
 .lineup-row .who { flex: 1 1 auto; font-weight: 600; }
 .lineup-row .note { font-size: .82rem; color: var(--muted); }
 .lineup-row .note.here { color: var(--ok); }
+.lineup-list { display: grid; gap: 8px; }
+.lineup-list:empty { display: none; }
+.setup-says { min-width: 0; }
+#setup-msg:not(:empty) { display: block; }
+.setup-noteam { padding: 12px 14px; border: 2px solid var(--warn); border-radius: 8px; background: var(--surface); }
+.setup-noteam.hidden { display: none; }
+.setup-noteam h2 { margin: 0; font-size: 1.05rem; }
+.noteam-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.noteam-row strong { flex: 1 1 10rem; min-width: 0; overflow-wrap: anywhere; }
+.noteam-row button { min-height: 44px; overflow-wrap: anywhere; }
 .setup-go, .review-go { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
 
 /* ---- scores ---- */
@@ -207,9 +217,49 @@ button.big, .btnlink.big { min-height: 48px; padding: 0 20px; font-size: 1.02rem
   .score-card .pts { font-size: 1.9rem; }
   .score-card .name { font-size: 1.1rem; }
   .score-where { flex-basis: 100%; }
-  .sheet-side { max-width: none; order: -1; }
+  .sheet-side { flex: 1 1 100%; min-width: 0; max-width: none; order: -1; }
+  .pad-player .pk { display: none; }
+  .pad-player .who { white-space: normal; overflow-wrap: anywhere; line-height: 1.15; }
+  .pad-player button { flex: none; min-width: 48px; min-height: 48px; }
   .setup-head h1, #review h1 { font-size: 1.6rem; }
 }
+/* Setting up on a phone: names as tiles to tap, and Start always in reach. */
+@media (max-width: 700px) {
+  body.sheet-page .bar { flex-wrap: nowrap; }
+  body.sheet-page .crumbs { flex: 1 1 0; flex-wrap: nowrap; overflow: hidden; white-space: nowrap; }
+  body.sheet-page .crumbs #crumb-room { overflow: hidden; text-overflow: ellipsis; }
+  body.sheet-page .crumbs .crumb[aria-current="page"], body.sheet-page .crumbs .crumb-sep:nth-last-child(2) { display: none; }
+  body.sheet-page .bar-right { flex-wrap: nowrap; }
+  .sheet-setup { gap: 14px; padding-bottom: 96px; }
+  .setup-head { align-items: center; }
+  .setup-head h1 { flex: 1 1 0; font-size: 1.25rem; line-height: 1.2; }
+  #setup-invite { flex: none; min-height: 44px; padding: 0 12px; font-size: .95rem; }
+  .setup-round { flex: 1 1 100%; }
+  .setup-round select, #setup-round-other { width: 100%; }
+  .sheet-setup input[type=text], .sheet-setup input:not([type]), .sheet-setup input[type=number], .sheet-setup select { min-height: 48px; font-size: 16px; }
+  .setup-teams { order: 2; gap: 16px; }
+  .setup-noteam { order: 1; }
+  .setup-scoring { order: 3; }
+  .setup-scoring > select { flex: 1 1 100%; min-width: 0; max-width: 100%; }
+  .setup-scoring > label[for] { flex: 1 1 100%; }
+  .setup-scoring .toggle { min-height: 48px; }
+  .setup-team { flex-basis: 100%; padding: 12px; }
+  .setup-team input.team-name { font-family: var(--display); font-weight: 700; }
+  .lineup-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .lineup-row { display: grid; grid-template-columns: 22px minmax(0, 1fr); align-content: center; gap: 0 9px; min-height: 56px; padding: 6px 10px; line-height: 1.2; }
+  .lineup-row input { grid-row: span 2; align-self: center; }
+  .lineup-row .who { overflow-wrap: anywhere; }
+  .lineup-row .note:empty { display: none; }
+  .lineup-add { flex-wrap: nowrap; }
+  .lineup-add input { flex: 1; min-width: 0; }
+  .lineup-add button { min-height: 48px; }
+  .noteam-row strong { flex-basis: 100%; }
+  .noteam-row button { flex: 1 1 0; }
+  .setup-go { position: fixed; z-index: 4; inset: auto 0 0; flex-flow: row-reverse nowrap; justify-content: space-between;
+    padding: 10px 16px max(10px, env(safe-area-inset-bottom)); border-top: 2px solid var(--line); background: var(--surface); }
+  .setup-go .big { flex: none; min-width: 132px; min-height: 52px; }
+}
+@media (max-width: 360px) { .lineup-row { font-size: .9rem; padding-inline: 8px; gap: 0 7px; } body.sheet-page .bar-right > button { display: none; } body.sheet-page .bar { padding-inline: 10px; } }
 .setup-scoring { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; font-weight: 600; font-size: .9rem; margin: 0 0 14px; }
 .setup-scoring.hidden { display: none; }
 .setup-scoring > select { width: auto; min-height: 44px; }

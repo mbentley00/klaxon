@@ -125,6 +125,8 @@ $('#create-form').addEventListener('submit', async (e) => {
       made.unshift({ code: r.code, at: Date.now() });
       remember('createdRooms', JSON.stringify(made.slice(0, 8)));
     } catch { remember('createdRooms', JSON.stringify([{ code: r.code, at: Date.now() }])); }
+    // The reader who just made the room goes straight in (see room.js).
+    try { sessionStorage.setItem('bz_justMade', r.code); } catch { /* the name box, then */ }
     say(`Created room ${r.code}. Opening as reader…`);
     location.href = sheet ? `/r/${r.code}/score` : modaq ? `/modaq?room=${r.code}` : `/r/${r.code}?role=reader`;
   } catch (err) {
